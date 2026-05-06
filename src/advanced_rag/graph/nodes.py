@@ -1,0 +1,165 @@
+"""Pure node factory functions for the LangGraph CRAG agent graph."""
+
+from __future__ import annotations
+
+from typing import Callable
+
+import litellm
+from langchain_core.documents import Document
+
+from advanced_rag.config import RagConfig
+from advanced_rag.core.prompts import RAG_SYSTEM_PROMPT
+from advanced_rag.core.state import AgentState
+from advanced_rag.retrieval.search import AdvancedSearcher
+from advanced_rag.tools.web_search import WebSearchProvider
+
+_GRADE_PROMPT_TEMPLATE: str = (
+    "You are a relevance grader. Given a user question and a document chunk, "
+    "decide whether the chunk is useful for answering the question.\n\n"
+    "Question: {question}\n\n"
+    "Document: {content}\n\n"
+    "Reply with 'yes' if the document is relevant, or 'no' if it is not. "
+    "Output only one word."
+)
+
+
+def make_retrieve_node(
+    searcher: AdvancedSearcher,
+) -> Callable[[AgentState], dict]:
+    """Create a retrieve node bound to *searcher*.
+
+    The node queries the vector store via the full L1→L2→L3 pipeline and
+    converts each :class:`~advanced_rag.retrieval.vector_store.SearchResult`
+    into a :class:`langchain_core.documents.Document`.
+
+    Args:
+        searcher: The retrieval pipeline used to fetch candidate chunks.
+
+    Returns:
+        A node callable: ``(AgentState) -> dict`` with the ``documents`` key.
+    """
+
+    def retrieve_node(state: AgentState) -> dict:
+        results = searcher.search(state["question"])
+        documents: list[Document] = [
+            Document(
+                page_content=r.content,
+                metadata=r.metadata.model_dump(),
+            )
+            for r in results
+        ]
+        return {"documents": documents}
+
+    return retrieve_node
+
+
+def make_grade_documents_node(
+    config: RagConfig,
+) -> Callable[[AgentState], dict]:
+    """Create a grade_documents node bound to *config*.
+
+    Each document in the current state is individually graded for relevance
+    to the user question via a single LLM call. Documents scored ``'no'`` are
+    discarded. When no relevant documents remain, ``web_fallback`` is set to
+    ``True`` to trigger the web search branch.
+
+    Args:
+        config: Application config providing the LLM model string.
+
+    Returns:
+        A node callable: ``(AgentState) -> dict`` with ``documents`` and
+        ``web_fallback`` keys.
+    """
+
+    def grade_documents_node(state: AgentState) -> dict:
+        question = state["question"]
+        documents = state["documents"]
+
+        if not documents:
+            return {"documents": [], "web_fallback": True}
+
+        filtered: list[Document] = []
+        for doc in documents:
+            prompt = _GRADE_PROMPT_TEMPLATE.format(
+                question=question,
+                content=doc.page_content,
+            )
+            response = litellm.completion(
+                model=config.LLM_PROVIDER,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            grade = response.choices[0].message.content.strip().lower()
+            if "yes" in grade:
+                filtered.append(doc)
+
+        web_fallback = len(filtered) == 0
+        return {"documents": filtered, "web_fallback": web_fallback}
+
+    return grade_documents_node
+
+
+def make_web_search_node(
+    provider: WebSearchProvider,
+) -> Callable[[AgentState], dict]:
+    """Create a web_search node bound to *provider*.
+
+    Replaces the current document set with results from the web search
+    provider. This node is only reached when grading determines that all
+    retrieved chunks were irrelevant.
+
+    Args:
+        provider: The :class:`~advanced_rag.tools.web_search.WebSearchProvider`
+            used to fetch web results.
+
+    Returns:
+        A node callable: ``(AgentState) -> dict`` with the ``documents`` key.
+    """
+
+    def web_search_node(state: AgentState) -> dict:
+        web_docs = provider.search(state["question"])
+        return {"documents": web_docs}
+
+    return web_search_node
+
+
+def make_generate_node(
+    config: RagConfig,
+) -> Callable[[AgentState], dict]:
+    """Create a generate node bound to *config*.
+
+    Assembles a context string from all documents in state, injects it into
+    the structured RAG system prompt (which enforces citation and grounding
+    rules), and calls the LLM to produce the final answer.
+
+    Args:
+        config: Application config providing the LLM model string.
+
+    Returns:
+        A node callable: ``(AgentState) -> dict`` with the ``generation`` key.
+    """
+
+    def generate_node(state: AgentState) -> dict:
+        question = state["question"]
+        documents = state["documents"]
+
+        context_parts: list[str] = []
+        for doc in documents:
+            doc_id = doc.metadata.get("doc_id", "web")
+            chunk_id = doc.metadata.get("chunk_id", "N/A")
+            context_parts.append(
+                f"[Source: {doc_id}, Chunk: {chunk_id}]\n{doc.page_content}"
+            )
+        context_string = "\n\n---\n\n".join(context_parts)
+
+        prompt = RAG_SYSTEM_PROMPT.format(
+            context_string=context_string,
+            user_query=question,
+        )
+        response = litellm.completion(
+            model=config.LLM_PROVIDER,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        generation = response.choices[0].message.content.strip()
+        return {"generation": generation}
+
+    return generate_node
