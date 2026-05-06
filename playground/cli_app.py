@@ -1,0 +1,234 @@
+"""Interactive CLI for the Advanced RAG package (playground only — not part of the installable package)."""
+
+from __future__ import annotations
+
+import uuid
+from pathlib import Path
+
+from rich.console import Console
+from rich.markdown import Markdown
+from rich.panel import Panel
+from rich.rule import Rule
+
+from advanced_rag.config import RagConfig
+from advanced_rag.graph.builder import build_rag_graph
+from advanced_rag.ingestion.chunker import MarkdownChunker
+from advanced_rag.ingestion.embedder import LiteLLMEmbedder
+from advanced_rag.ingestion.parser import DocumentParser, ParserError
+from advanced_rag.retrieval.reranker import CrossEncoderReranker
+from advanced_rag.retrieval.search import AdvancedSearcher
+from advanced_rag.retrieval.vector_store import QdrantVectorStore
+
+console = Console()
+
+_NODE_LABELS: dict[str, str] = {
+    "retrieve_node": "[cyan]Retrieving from vector store[/cyan]",
+    "grade_documents_node": "[yellow]Grading document relevance[/yellow]",
+    "web_search_node": "[magenta]Web search fallback triggered[/magenta]",
+    "generate_node": "[green]Generating answer[/green]",
+}
+
+_THREAD_ID = str(uuid.uuid4())
+
+
+def _ingest(
+    file_path_str: str,
+    parser: DocumentParser,
+    chunker: MarkdownChunker,
+    embedder: LiteLLMEmbedder,
+    store: QdrantVectorStore,
+) -> None:
+    """Parse, chunk, embed, and upsert a document into the vector store.
+
+    Args:
+        file_path_str: Raw path string from the user's /ingest command.
+        parser: DocumentParser instance for Markdown conversion.
+        chunker: MarkdownChunker instance for splitting the document.
+        embedder: LiteLLMEmbedder for creating dense vectors.
+        store: QdrantVectorStore to persist the chunk vectors.
+    """
+    path = Path(file_path_str.strip())
+    with console.status(
+        f"[bold blue]Parsing {path.name}...[/bold blue]", spinner="dots"
+    ):
+        try:
+            markdown = parser.parse(path)
+        except ParserError as exc:
+            console.print(f"[bold red]Parser error:[/bold red] {exc}")
+            return
+
+    console.print(f"[green]✓[/green] Parsed  → {len(markdown):,} chars")
+
+    with console.status("[bold blue]Chunking...[/bold blue]", spinner="dots"):
+        chunks = chunker.chunk(markdown, doc_id=path.name)
+
+    console.print(f"[green]✓[/green] Chunked → {len(chunks)} chunk(s)")
+
+    with console.status(
+        "[bold blue]Embedding and storing in Qdrant...[/bold blue]", spinner="dots"
+    ):
+        texts = [c.content for c in chunks]
+        embeddings = embedder.embed(texts)
+        store.upsert(chunks, embeddings)
+
+    console.print(
+        Panel(
+            f"[bold green]'{path.name}'[/bold green] ingested successfully.\n"
+            f"[dim]{len(chunks)} chunk(s) stored in Qdrant collection "
+            f"[italic]{store._collection}[/italic][/dim]",
+            title="[bold]Ingestion Complete[/bold]",
+            border_style="green",
+        )
+    )
+
+
+def _query(question: str, graph, thread_config: dict) -> None:
+    """Run the CRAG graph for a question, display node transitions, and render the answer.
+
+    Args:
+        question: Raw user question string.
+        graph: The compiled LangGraph application.
+        thread_config: LangGraph configurable dict carrying the thread_id for MemorySaver.
+    """
+    console.print(Rule(style="dim"))
+
+    final_generation: str = ""
+
+    initial_state = {
+        "question": question,
+        "documents": [],
+        "web_fallback": False,
+        "generation": "",
+        "retries": 0,
+    }
+
+    with console.status(
+        "[bold blue]Processing...[/bold blue]", spinner="dots"
+    ) as status:
+        for event in graph.stream(initial_state, config=thread_config):
+            for node_name, state_update in event.items():
+                label = _NODE_LABELS.get(node_name, f"[white]{node_name}[/white]")
+                status.update(f"{label}")
+                console.log(f"→ {label}")
+
+                if node_name == "grade_documents_node":
+                    web_fallback = state_update.get("web_fallback", False)
+                    doc_count = len(state_update.get("documents", []))
+                    if web_fallback:
+                        console.log(
+                            "[yellow]  ↳ No relevant documents — routing to web search[/yellow]"
+                        )
+                    else:
+                        console.log(
+                            f"[green]  ↳ {doc_count} relevant document(s) graded in[/green]"
+                        )
+
+                if node_name == "web_search_node":
+                    doc_count = len(state_update.get("documents", []))
+                    console.log(
+                        f"[magenta]  ↳ {doc_count} web result(s) fetched[/magenta]"
+                    )
+
+                if node_name == "generate_node":
+                    final_generation = state_update.get("generation", "")
+
+    console.print()
+    if final_generation:
+        console.print(
+            Panel(
+                Markdown(final_generation),
+                title="[bold green]Answer[/bold green]",
+                border_style="green",
+                padding=(1, 2),
+            )
+        )
+    else:
+        console.print("[bold red]No answer was generated.[/bold red]")
+
+
+def main() -> None:
+    """Entry point for the interactive RAG CLI session."""
+    console.print(
+        Panel(
+            "[bold cyan]Advanced RAG — Interactive CLI[/bold cyan]\n\n"
+            "[dim]  [bold]/ingest <file_path>[/bold]  — parse, embed, and store a document\n"
+            "  [bold]/quit[/bold] or [bold]/exit[/bold]         — end the session\n"
+            "  Any other input is treated as a question to the RAG agent[/dim]",
+            border_style="cyan",
+            padding=(1, 2),
+        )
+    )
+
+    # ── Configuration ──────────────────────────────────────────────────────────
+    with console.status(
+        "[bold blue]Loading configuration from .env...[/bold blue]", spinner="dots"
+    ):
+        config = RagConfig()
+
+    console.print(
+        f"[dim]LLM: [bold]{config.LLM_PROVIDER}[/bold]  "
+        f"| Embedder: [bold]{config.EMBEDDING_PROVIDER}[/bold]  "
+        f"| Qdrant: [bold]{config.QDRANT_PATH}[/bold]  "
+        f"| Web search: [bold]{config.WEB_SEARCH_PROVIDER}[/bold][/dim]"
+    )
+    console.print()
+
+    # ── Component initialisation ───────────────────────────────────────────────
+    with console.status(
+        "[bold blue]Loading cross-encoder reranker (downloads model on first run)...[/bold blue]",
+        spinner="dots",
+    ):
+        reranker = CrossEncoderReranker()
+
+    console.print("[green]✓[/green] Cross-encoder ready")
+
+    embedder = LiteLLMEmbedder(config)
+
+    with console.status(
+        "[bold blue]Connecting to Qdrant...[/bold blue]", spinner="dots"
+    ):
+        store = QdrantVectorStore(config)
+
+    console.print("[green]✓[/green] Qdrant connected")
+
+    searcher = AdvancedSearcher(store, embedder, reranker, config)
+
+    with console.status(
+        "[bold blue]Compiling LangGraph CRAG...[/bold blue]", spinner="dots"
+    ):
+        graph = build_rag_graph(searcher=searcher, config=config)
+
+    console.print("[green]✓[/green] Graph compiled\n")
+
+    # ── Shared helpers for the /ingest command ─────────────────────────────────
+    parser = DocumentParser()
+    chunker = MarkdownChunker()
+    thread_config = {"configurable": {"thread_id": _THREAD_ID}}
+
+    # ── Chat loop ──────────────────────────────────────────────────────────────
+    while True:
+        try:
+            raw = console.input("\n[bold cyan]You >[/bold cyan] ").strip()
+        except (EOFError, KeyboardInterrupt):
+            console.print("\n[dim]Goodbye.[/dim]")
+            break
+
+        if not raw:
+            continue
+
+        if raw.lower() in ("/quit", "/exit"):
+            console.print("[dim]Goodbye.[/dim]")
+            break
+
+        if raw.lower().startswith("/ingest "):
+            file_path_str = raw[len("/ingest ") :].strip()
+            if not file_path_str:
+                console.print("[bold red]Usage:[/bold red] /ingest <file_path>")
+            else:
+                _ingest(file_path_str, parser, chunker, embedder, store)
+        else:
+            _query(raw, graph, thread_config)
+
+
+if __name__ == "__main__":
+    main()
