@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(find /c/Coding/agent-project/advanced-rag-package/src -type f -name \"*.py\" -exec wc -l {} +)"
+    ]
+  }
+}
