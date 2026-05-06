@@ -1,0 +1,23 @@
+"""Pydantic V2 data models for vector database payloads."""
+
+from pydantic import BaseModel
+
+
+class ChunkMetadata(BaseModel):
+    """Metadata payload stored alongside each vector in the Qdrant collection.
+
+    Attributes:
+        doc_id: Original filename or unique identifier of the source document.
+        chunk_id: UUID string uniquely identifying this chunk within the collection.
+        heading_path: Breadcrumb of Markdown headings leading to this chunk (e.g. "# Intro > ## Setup"),
+            or None for documents without heading structure.
+        content_type: Semantic category of the chunk content.
+            Valid values: "raw", "summary", "raptor_node", "web_search".
+        token_count: Number of tokens in the chunk as counted by the embedding tokenizer.
+    """
+
+    doc_id: str
+    chunk_id: str
+    heading_path: str | None = None
+    content_type: str = "raw"
+    token_count: int
