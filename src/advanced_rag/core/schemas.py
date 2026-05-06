@@ -21,3 +21,15 @@ class ChunkMetadata(BaseModel):
     heading_path: str | None = None
     content_type: str = "raw"
     token_count: int
+
+
+class Chunk(BaseModel):
+    """A text chunk paired with its vector database metadata.
+
+    Attributes:
+        content: The raw text content of this chunk.
+        metadata: The associated ChunkMetadata describing provenance and type.
+    """
+
+    content: str
+    metadata: ChunkMetadata
