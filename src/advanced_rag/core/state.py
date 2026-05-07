@@ -1,7 +1,6 @@
 """LangGraph TypedDict state definitions for the CRAG agent graph."""
 
-import operator
-from typing import Annotated, TypedDict
+from typing import TypedDict
 
 from langchain_core.documents import Document
 
@@ -12,8 +11,8 @@ class AgentState(TypedDict):
     Attributes:
         question: The raw user query string driving the current retrieval cycle.
         documents: Retrieved and/or web-fetched LangChain Document chunks for grading/generation.
-            Uses operator.add as the LangGraph reducer so parallel nodes append rather than
-            overwrite — without this annotation, concurrent writes silently drop chunks.
+            Nodes overwrite this field directly; web_search_node manually appends to preserve
+            prior chunks rather than relying on a reducer.
         web_fallback: True when grading determines the retrieved documents are insufficient
             and the web_search_node should be invoked.
         generation: The final answer string produced by the generate_node.
@@ -21,7 +20,7 @@ class AgentState(TypedDict):
     """
 
     question: str
-    documents: Annotated[list[Document], operator.add]
+    documents: list[Document]
     web_fallback: bool
     generation: str
     retries: int

@@ -218,9 +218,9 @@ class QdrantVectorStore(BaseVectorStore):
             )
             return [
                 SearchResult(
-                    content=p.payload.get("content", ""),
+                    content=(safe_payload := p.payload or {}).get("content", ""),
                     metadata=ChunkMetadata.model_validate(
-                        {k: v for k, v in p.payload.items() if k != "content"},
+                        {k: v for k, v in safe_payload.items() if k != "content"},
                         from_attributes=True,
                     ),
                     score=p.score,
@@ -262,9 +262,9 @@ class QdrantVectorStore(BaseVectorStore):
             )
             return [
                 SearchResult(
-                    content=p.payload.get("content", ""),
+                    content=(safe_payload := p.payload or {}).get("content", ""),
                     metadata=ChunkMetadata.model_validate(
-                        {k: v for k, v in p.payload.items() if k != "content"},
+                        {k: v for k, v in safe_payload.items() if k != "content"},
                         from_attributes=True,
                     ),
                     score=p.score,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import urllib.request
 from abc import ABC, abstractmethod
 
@@ -10,6 +11,8 @@ from duckduckgo_search import DDGS
 from langchain_core.documents import Document
 
 from advanced_rag.config import RagConfig, RagConfigurationError
+
+logger = logging.getLogger(__name__)
 
 
 class WebSearchProvider(ABC):
@@ -114,9 +117,7 @@ class TavilySearch(WebSearchProvider):
 
         Returns:
             A list of Documents with Markdown-formatted content and URL metadata.
-
-        Raises:
-            urllib.error.URLError: If the Tavily API endpoint is unreachable.
+            Returns an empty list if the API request fails or times out.
         """
         payload = json.dumps(
             {
@@ -133,8 +134,12 @@ class TavilySearch(WebSearchProvider):
             method="POST",
         )
 
-        with urllib.request.urlopen(req) as response:
-            data = json.loads(response.read())
+        try:
+            with urllib.request.urlopen(req) as response:
+                data = json.loads(response.read())
+        except Exception as e:
+            logger.error("Tavily API request failed: %s", e)
+            return []
 
         docs: list[Document] = []
         for r in data.get("results", []):

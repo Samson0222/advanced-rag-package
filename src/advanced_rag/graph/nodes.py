@@ -7,6 +7,7 @@ from typing import Callable
 
 import litellm
 from langchain_core.documents import Document
+from langchain_core.runnables import RunnableConfig
 
 from advanced_rag.config import RagConfig
 from advanced_rag.core.prompts import RAG_SYSTEM_PROMPT
@@ -26,24 +27,26 @@ _GRADE_PROMPT_TEMPLATE: str = (
 
 def make_retrieve_node(
     searcher: RagSearcher,
-) -> Callable[[AgentState], Awaitable[dict]]:
+) -> Callable[[AgentState, RunnableConfig], Awaitable[dict]]:
     """Create an async retrieve node bound to *searcher*.
 
-    The node queries the vector store via the full L1→L2→L3 pipeline
-    (``mode="advanced"``) and converts each
-    :class:`~advanced_rag.retrieval.vector_store.SearchResult` into a
-    :class:`langchain_core.documents.Document`.
+    The node reads ``search_mode`` from the LangGraph configurable dict
+    (defaulting to ``"advanced"``) and passes it to
+    :meth:`~advanced_rag.retrieval.search.RagSearcher.search`.  This lets
+    the CLI select the mode at invocation time without rebuilding the graph.
 
     Args:
         searcher: The retrieval pipeline used to fetch candidate chunks.
 
     Returns:
-        An async node callable: ``async (AgentState) -> dict`` with the
-        ``documents`` key.
+        An async node callable: ``async (AgentState, RunnableConfig) -> dict``
+        with the ``documents`` key.
     """
 
-    async def retrieve_node(state: AgentState) -> dict:
-        results = await searcher.search(state["question"], mode="advanced")
+    async def retrieve_node(state: AgentState, config: RunnableConfig) -> dict:
+        configurable = config.get("configurable") or {}
+        mode = configurable.get("search_mode", "advanced")
+        results = await searcher.search(state["question"], mode=mode)
         documents: list[Document] = [
             Document(
                 page_content=r.content,
@@ -79,10 +82,10 @@ def make_grade_documents_node(
     def grade_documents_node(state: AgentState) -> dict:
         question = state["question"]
         documents = state["documents"]
-        retries = state["retries"] + 1
+        current_retries = state.get("retries", 0)
 
         if not documents:
-            return {"documents": [], "web_fallback": True, "retries": retries}
+            return {"documents": [], "web_fallback": True, "retries": current_retries + 1}
 
         filtered: list[Document] = []
         for doc in documents:
@@ -99,7 +102,7 @@ def make_grade_documents_node(
                 filtered.append(doc)
 
         web_fallback = len(filtered) == 0
-        return {"documents": filtered, "web_fallback": web_fallback, "retries": retries}
+        return {"documents": filtered, "web_fallback": web_fallback, "retries": current_retries + 1}
 
     return grade_documents_node
 
@@ -122,8 +125,9 @@ def make_web_search_node(
     """
 
     def web_search_node(state: AgentState) -> dict:
+        existing_docs = state.get("documents", [])
         web_docs = provider.search(state["question"])
-        return {"documents": web_docs}
+        return {"documents": existing_docs + web_docs}
 
     return web_search_node
 
@@ -149,7 +153,7 @@ def make_generate_node(
         documents = state["documents"]
 
         context_parts: list[str] = []
-        for doc in documents:
+        for doc in documents[: config.L3_FINAL_CONTEXT_LIMIT]:
             doc_id = doc.metadata.get("doc_id", "web")
             chunk_id = doc.metadata.get("chunk_id", "N/A")
             context_parts.append(

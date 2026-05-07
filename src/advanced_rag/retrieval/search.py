@@ -205,8 +205,8 @@ class RagSearcher:
         # L2 — RRF merge
         merged = compute_rrf(dense_results, sparse_results)
 
-        # L3 — cross-encoder reranking on original query
-        return self._reranker.rerank(query, merged, top_k=final_k)
+        # L3 — cross-encoder reranking offloaded to a thread (CPU-bound, blocks event loop)
+        return await asyncio.to_thread(self._reranker.rerank, query, merged, final_k)
 
     async def _search_custom(
         self,

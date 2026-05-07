@@ -292,19 +292,13 @@ class TestAgentState:
         assert annotations["retries"] is int
 
     def test_agent_state_documents_annotated_as_list_of_document(self):
-        """AgentState documents field uses Annotated[list[Document], operator.add] for LangGraph append semantics."""
-        import operator
-        from typing import Annotated, get_args, get_origin
-
+        """AgentState documents field is typed as plain list[Document] (overwrite semantics)."""
         from langchain_core.documents import Document
 
         from advanced_rag.core.state import AgentState
 
         ann = AgentState.__annotations__["documents"]
-        assert get_origin(ann) is Annotated
-        type_arg, reducer = get_args(ann)
-        assert type_arg == list[Document]
-        assert reducer is operator.add
+        assert ann == list[Document]
 
     def test_agent_state_supports_non_zero_retries_and_web_fallback(self):
         """AgentState correctly stores non-default retry count and web_fallback=True."""

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from pathlib import Path
+from typing import Literal
 
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.panel import Panel
+from rich.prompt import Prompt
 from rich.rule import Rule
 
 from advanced_rag.config import RagConfig
@@ -21,11 +24,19 @@ from advanced_rag.retrieval.vector_store import QdrantVectorStore
 
 console = Console()
 
+SearchMode = Literal["simple", "advanced", "custom"]
+
 _NODE_LABELS: dict[str, str] = {
     "retrieve_node": "[cyan]Retrieving from vector store[/cyan]",
     "grade_documents_node": "[yellow]Grading document relevance[/yellow]",
-    "web_search_node": "[magenta]Web search fallback triggered[/magenta]",
+    "web_search_node": "[red]Web search fallback triggered![/red]",
     "generate_node": "[green]Generating answer[/green]",
+}
+
+_MODE_DESCRIPTIONS: dict[str, str] = {
+    "simple": "Fast hybrid search (dense + sparse → RRF, no reranking)",
+    "advanced": "Full pipeline: HyDE + hybrid search → RRF → cross-encoder reranking",
+    "custom": "Config-driven pipeline (USE_HYDE / USE_SPARSE / USE_RERANKER from .env)",
 }
 
 _THREAD_ID = str(uuid.uuid4())
@@ -82,13 +93,13 @@ def _ingest(
     )
 
 
-def _query(question: str, graph, thread_config: dict) -> None:
-    """Run the CRAG graph for a question, display node transitions, and render the answer.
+async def _query(question: str, graph, thread_config: dict) -> None:
+    """Stream the CRAG graph for a question, display node transitions, and render the answer.
 
     Args:
         question: Raw user question string.
         graph: The compiled LangGraph application.
-        thread_config: LangGraph configurable dict carrying the thread_id for MemorySaver.
+        thread_config: LangGraph configurable dict carrying the thread_id and search_mode.
     """
     console.print(Rule(style="dim"))
 
@@ -105,7 +116,7 @@ def _query(question: str, graph, thread_config: dict) -> None:
     with console.status(
         "[bold blue]Processing...[/bold blue]", spinner="dots"
     ) as status:
-        for event in graph.stream(initial_state, config=thread_config):
+        async for event in graph.astream(initial_state, config=thread_config):
             for node_name, state_update in event.items():
                 label = _NODE_LABELS.get(node_name, f"[white]{node_name}[/white]")
                 status.update(f"{label}")
@@ -146,7 +157,7 @@ def _query(question: str, graph, thread_config: dict) -> None:
         console.print("[bold red]No answer was generated.[/bold red]")
 
 
-def main() -> None:
+async def main() -> None:
     """Entry point for the interactive RAG CLI session."""
     console.print(
         Panel(
@@ -172,6 +183,16 @@ def main() -> None:
         f"| Web search: [bold]{config.WEB_SEARCH_PROVIDER}[/bold][/dim]"
     )
     console.print()
+
+    # ── Mode selection ─────────────────────────────────────────────────────────
+    mode: SearchMode = Prompt.ask(
+        "[bold cyan]Select search mode[/bold cyan]",
+        choices=["simple", "advanced", "custom"],
+        default="advanced",
+    )
+    console.print(
+        f"[dim]Mode: [bold]{mode}[/bold] — {_MODE_DESCRIPTIONS[mode]}[/dim]\n"
+    )
 
     # ── Component initialisation ───────────────────────────────────────────────
     with console.status(
@@ -203,7 +224,12 @@ def main() -> None:
     # ── Shared helpers for the /ingest command ─────────────────────────────────
     parser = DocumentParser()
     chunker = MarkdownChunker()
-    thread_config = {"configurable": {"thread_id": _THREAD_ID}}
+    thread_config = {
+        "configurable": {
+            "thread_id": _THREAD_ID,
+            "search_mode": mode,
+        }
+    }
 
     # ── Chat loop ──────────────────────────────────────────────────────────────
     while True:
@@ -221,14 +247,14 @@ def main() -> None:
             break
 
         if raw.lower().startswith("/ingest "):
-            file_path_str = raw[len("/ingest ") :].strip()
+            file_path_str = raw[len("/ingest "):].strip()
             if not file_path_str:
                 console.print("[bold red]Usage:[/bold red] /ingest <file_path>")
             else:
                 _ingest(file_path_str, parser, chunker, embedder, store)
         else:
-            _query(raw, graph, thread_config)
+            await _query(raw, graph, thread_config)
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

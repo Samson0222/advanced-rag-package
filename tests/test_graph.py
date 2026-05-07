@@ -341,7 +341,7 @@ class TestMakeWebSearchNode:
 
         assert update["documents"] == [web_doc]
 
-    def test_web_search_replaces_existing_documents(self) -> None:
+    def test_web_search_appends_to_existing_documents(self) -> None:
         from advanced_rag.graph.nodes import make_web_search_node
         from langchain_core.documents import Document
 
@@ -353,9 +353,11 @@ class TestMakeWebSearchNode:
         old_doc = _make_document("old retrieved content")
         update = node(_make_agent_state(documents=[old_doc]))
 
-        # Node returns only the new web docs; LangGraph's reducer handles merging
-        assert len(update["documents"]) == 1
-        assert update["documents"][0].page_content == "fresh web content"
+        # Node manually appends web results to existing docs (no LangGraph reducer)
+        assert len(update["documents"]) == 2
+        contents = [d.page_content for d in update["documents"]]
+        assert "old retrieved content" in contents
+        assert "fresh web content" in contents
 
     def test_web_search_returns_empty_when_provider_returns_empty(self) -> None:
         from advanced_rag.graph.nodes import make_web_search_node
@@ -641,9 +643,12 @@ class TestBuildRagGraph:
         """End-to-end: cyclic CRAG loop with web search fallback.
 
         Flow:
-          retrieve → grade(no, retries=1) → web_search →
-          grade(no+yes, retries=2) → [max retries forced] generate
-        LLM calls: grade(irrelevant) × 2 + grade(web_doc) × 1 + generate × 1 = 4
+          retrieve → grade([irrelevant_doc] → no, retries=1) → web_search →
+          grade([web_doc] → yes, retries=2) → generate
+        LLM calls: grade(irrelevant_doc) × 1 + grade(web_doc) × 1 + generate × 1 = 3
+
+        The grader overwrites state.documents to [] on pass 1, so web_search_node
+        appends its results to that empty list — pass 2 only sees [web_doc].
         """
         from advanced_rag.graph.builder import build_rag_graph
         from advanced_rag.tools.web_search import WebSearchProvider
@@ -666,14 +671,13 @@ class TestBuildRagGraph:
         mock_provider = Mock(spec=WebSearchProvider)
         mock_provider.search.return_value = [web_doc]
 
-        # Pass 1: grade [irrelevant_doc] → "no"
-        # Pass 2: grade [irrelevant_doc, web_doc] → "no", "yes"
-        # Generate → answer
+        # Pass 1: grade [irrelevant_doc] → "no" → documents=[]
+        # web_search appends to [] → documents=[web_doc]
+        # Pass 2: grade [web_doc] → "yes" → generate
         responses = [
-            _mock_litellm_response("no"),               # pass-1: irrelevant_doc
-            _mock_litellm_response("no"),               # pass-2: irrelevant_doc
-            _mock_litellm_response("yes"),              # pass-2: web_doc
-            _mock_litellm_response("Web-sourced answer."),  # generate
+            _mock_litellm_response("no"),                    # pass-1: irrelevant_doc
+            _mock_litellm_response("yes"),                   # pass-2: web_doc
+            _mock_litellm_response("Web-sourced answer."),   # generate
         ]
         call_idx = [0]
 
@@ -709,7 +713,10 @@ class TestBuildRagGraph:
 
         At retries=2 the router forces generate even with web_fallback=True,
         preventing an infinite loop.
-        LLM calls: grade(irrelevant) × 1 + grade(irrelevant + web_doc both no) × 2 + generate × 1 = 4
+        LLM calls: grade(irrelevant_doc) × 1 + grade(web_doc) × 1 + generate × 1 = 3
+
+        The grader overwrites state.documents to [] on each pass, so pass-2 only
+        sees [web_doc] — no stale duplication from the original retrieval.
         """
         from advanced_rag.graph.builder import build_rag_graph
         from advanced_rag.tools.web_search import WebSearchProvider
@@ -732,10 +739,11 @@ class TestBuildRagGraph:
         mock_provider = Mock(spec=WebSearchProvider)
         mock_provider.search.return_value = [web_doc]
 
-        # All grading returns "no"; generate is forced by max-retries guard
+        # Pass 1: grade [irrelevant_doc] → "no" → documents=[]
+        # web_search appends to [] → documents=[web_doc]
+        # Pass 2: grade [web_doc] → "no" → documents=[], retries=2 → forced generate
         responses = [
             _mock_litellm_response("no"),   # pass-1: irrelevant_doc
-            _mock_litellm_response("no"),   # pass-2: irrelevant_doc
             _mock_litellm_response("no"),   # pass-2: web_doc also irrelevant
             _mock_litellm_response("Forced answer with no good context."),
         ]

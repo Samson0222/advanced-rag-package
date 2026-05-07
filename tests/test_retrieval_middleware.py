@@ -593,7 +593,8 @@ class TestRagSearcher:
             searcher = self._make_searcher(mock_vs, mock_embedder, mock_reranker, config)
             await searcher.search("q", mode="advanced")
 
-        assert mock_reranker.rerank.call_args.kwargs.get("top_k") == 3
+        # final_k is passed as the 3rd positional arg via asyncio.to_thread
+        assert mock_reranker.rerank.call_args.args[2] == 3
 
     async def test_advanced_mode_uses_provided_top_k_over_config(self) -> None:
         with patch("advanced_rag.retrieval.search.litellm"):
@@ -601,7 +602,8 @@ class TestRagSearcher:
             searcher = self._make_searcher(mock_vs, mock_embedder, mock_reranker, config)
             await searcher.search("q", mode="advanced", top_k=7)
 
-        assert mock_reranker.rerank.call_args.kwargs.get("top_k") == 7
+        # final_k is passed as the 3rd positional arg via asyncio.to_thread
+        assert mock_reranker.rerank.call_args.args[2] == 7
 
     async def test_advanced_mode_passes_query_to_reranker(self) -> None:
         with patch("advanced_rag.retrieval.search.litellm"):
