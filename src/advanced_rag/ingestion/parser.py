@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from markitdown import MarkItDown
+
+logger = logging.getLogger(__name__)
 
 
 class ParserError(Exception):
@@ -44,6 +47,10 @@ class DocumentParser:
             raise ParserError(f"File not found: {file_path}")
         try:
             result = self._converter.convert(str(path))
-            return result.text_content
         except Exception as exc:
+            logger.debug("MarkItDown conversion failed for '%s': %s", file_path, exc)
             raise ParserError(f"Failed to parse '{file_path}': {exc}") from exc
+        text = result.text_content
+        if not text or not text.strip():
+            raise ParserError("Document is empty or unreadable")
+        return text

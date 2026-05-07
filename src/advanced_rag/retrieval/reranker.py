@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import logging
+
 from sentence_transformers import CrossEncoder
 
+from advanced_rag.config import RagConfig
 from advanced_rag.retrieval.vector_store import SearchResult
+
+logger = logging.getLogger(__name__)
 
 
 def compute_rrf(
@@ -16,7 +21,8 @@ def compute_rrf(
 
     Each result's RRF score is the sum of 1/(k + rank) across every list in
     which it appears (1-indexed).  Results are returned sorted by descending
-    total score.
+    total score, and each result's ``.score`` attribute is overwritten with the
+    computed RRF value so downstream nodes see the merged confidence level.
 
     Args:
         dense_ranks: Results from a dense (embedding) search, best first.
@@ -26,7 +32,7 @@ def compute_rrf(
 
     Returns:
         De-duplicated list of :class:`~advanced_rag.retrieval.vector_store.SearchResult`
-        sorted by descending RRF score.
+        sorted by descending RRF score, with ``.score`` set to the RRF value.
     """
     scores: dict[str, float] = {}
     result_map: dict[str, SearchResult] = {}
@@ -42,7 +48,13 @@ def compute_rrf(
         result_map[cid] = result
 
     sorted_ids = sorted(scores, key=lambda cid: scores[cid], reverse=True)
-    return [result_map[cid] for cid in sorted_ids]
+
+    merged: list[SearchResult] = []
+    for cid in sorted_ids:
+        result = result_map[cid]
+        result.score = scores[cid]  # overwrite with RRF score for downstream consumers
+        merged.append(result)
+    return merged
 
 
 class CrossEncoderReranker:
@@ -50,40 +62,59 @@ class CrossEncoderReranker:
 
     The cross-encoder scores each (query, passage) pair jointly, providing
     substantially better relevance signal than bi-encoder dot-product scores
-    at the cost of higher latency.
+    at the cost of higher latency.  The model is loaded lazily on first use to
+    avoid blocking the main thread during object instantiation.  Predictions are
+    processed in batches to bound peak memory usage.
 
     Attributes:
-        _model: The loaded :class:`sentence_transformers.CrossEncoder` model.
+        _model_name: HuggingFace identifier for the cross-encoder, sourced from config.
+        _model: Cached :class:`sentence_transformers.CrossEncoder`, or ``None``
+            until first use.
 
     Example:
-        >>> reranker = CrossEncoderReranker()
+        >>> reranker = CrossEncoderReranker(config)
         >>> top_results = reranker.rerank(query, candidates, top_k=5)
     """
 
-    DEFAULT_MODEL: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
-
-    def __init__(self, model_name: str = DEFAULT_MODEL) -> None:
-        """Load the cross-encoder model.
+    def __init__(self, config: RagConfig) -> None:
+        """Store the model name from config; the model itself is loaded on first rerank call.
 
         Args:
-            model_name: HuggingFace model identifier for the cross-encoder.
-                Defaults to a lightweight MS-MARCO fine-tuned model.
+            config: Application config supplying ``CROSS_ENCODER_MODEL``.
         """
-        self._model: CrossEncoder = CrossEncoder(model_name)
+        self._model_name = config.CROSS_ENCODER_MODEL
+        self._model: CrossEncoder | None = None
+
+    @property
+    def _loaded_model(self) -> CrossEncoder:
+        """Load and cache the CrossEncoder model on first access.
+
+        Returns:
+            The loaded :class:`sentence_transformers.CrossEncoder` instance.
+        """
+        if self._model is None:
+            self._model = CrossEncoder(self._model_name)
+        return self._model
 
     def rerank(
         self,
         query: str,
         results: list[SearchResult],
         top_k: int,
+        batch_size: int = 32,
     ) -> list[SearchResult]:
         """Score and rerank *results* by cross-encoder relevance to *query*.
+
+        Pairs are processed in batches of *batch_size* to limit peak GPU/CPU
+        memory usage when the candidate list is large.
 
         Args:
             query: The original user query string.
             results: Candidate :class:`~advanced_rag.retrieval.vector_store.SearchResult`
                 objects to rerank.
             top_k: Maximum number of results to return.
+            batch_size: Number of (query, passage) pairs per prediction batch.
+                Defaults to 32.
 
         Returns:
             Up to *top_k* results sorted by descending cross-encoder score.
@@ -92,7 +123,12 @@ class CrossEncoderReranker:
             return []
 
         pairs = [[query, r.content] for r in results]
-        scores = self._model.predict(pairs)
 
-        scored = sorted(zip(scores, results), key=lambda x: x[0], reverse=True)
+        all_scores: list[float] = []
+        for i in range(0, len(pairs), batch_size):
+            batch = pairs[i : i + batch_size]
+            batch_scores = self._loaded_model.predict(batch)
+            all_scores.extend(batch_scores)
+
+        scored = sorted(zip(all_scores, results), key=lambda x: x[0], reverse=True)
         return [r for _, r in scored[:top_k]]

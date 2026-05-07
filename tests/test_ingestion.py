@@ -104,6 +104,24 @@ class TestDocumentParser:
             with pytest.raises(ParserError):
                 parser.parse(str(test_file))
 
+    def test_parse_empty_text_content_raises_parser_error(
+        self, tmp_path: Path
+    ) -> None:
+        """parse() raises ParserError when MarkItDown returns empty or whitespace-only text."""
+        test_file = tmp_path / "empty.pdf"
+        test_file.write_bytes(b"fake content")
+
+        mock_result = Mock()
+        mock_result.text_content = "   \n  "  # whitespace only
+
+        with patch("advanced_rag.ingestion.parser.MarkItDown") as mock_cls:
+            mock_cls.return_value.convert.return_value = mock_result
+            from advanced_rag.ingestion.parser import DocumentParser, ParserError
+
+            parser = DocumentParser()
+            with pytest.raises(ParserError, match="empty"):
+                parser.parse(str(test_file))
+
     def test_parser_error_is_importable(self) -> None:
         """ParserError is a proper Exception subclass."""
         from advanced_rag.ingestion.parser import ParserError
@@ -272,6 +290,40 @@ class TestMarkdownChunker:
             assert hasattr(chunk.metadata, "doc_id")
             assert hasattr(chunk.metadata, "chunk_id")
 
+    def test_cjk_characters_counted_as_individual_tokens(self) -> None:
+        """Each CJK character counts as one token, not the whole string as one word."""
+        from advanced_rag.ingestion.chunker import MarkdownChunker
+
+        # "这是测试" = 4 CJK characters → token_count should be 4, not 1
+        chunker = MarkdownChunker()
+        chunks = chunker.chunk("这是测试", doc_id="cjk_doc.txt")
+
+        assert len(chunks) == 1
+        assert chunks[0].metadata.token_count == 4
+
+    def test_hash_inside_code_block_not_treated_as_heading(self) -> None:
+        """A '#' comment line inside a ``` fence must not trigger a new section split."""
+        from advanced_rag.ingestion.chunker import MarkdownChunker
+
+        text = (
+            "# Section One\n"
+            "\n"
+            "Intro text.\n"
+            "\n"
+            "```python\n"
+            "# This is a Python comment, not a Markdown heading\n"
+            "x = 42\n"
+            "```\n"
+            "\n"
+            "Trailing text after code block."
+        )
+        chunker = MarkdownChunker()
+        chunks = chunker.chunk(text, doc_id="doc.py")
+
+        # All content belongs to '# Section One'; no spurious new section must appear.
+        heading_paths = [c.metadata.heading_path for c in chunks]
+        assert all(hp == "# Section One" for hp in heading_paths)
+
 
 class TestLiteLLMEmbedder:
     """Tests for LiteLLMEmbedder wrapping litellm.embedding."""
@@ -364,6 +416,27 @@ class TestLiteLLMEmbedder:
         from advanced_rag.ingestion.embedder import EmbeddingError
 
         assert issubclass(EmbeddingError, Exception)
+
+    def test_embed_batches_large_input_into_multiple_calls(self) -> None:
+        """embed() splits inputs larger than 100 texts into multiple litellm calls."""
+        n_texts = 150  # 2 batches: [0:100] + [100:150]
+        texts = [f"text_{i}" for i in range(n_texts)]
+        fake_vectors = [[float(i)] for i in range(n_texts)]
+
+        with patch("advanced_rag.ingestion.embedder.litellm.embedding") as mock_embed:
+            mock_embed.side_effect = [
+                self._make_mock_response(fake_vectors[:100]),
+                self._make_mock_response(fake_vectors[100:]),
+            ]
+            from advanced_rag.config import RagConfig
+            from advanced_rag.ingestion.embedder import LiteLLMEmbedder
+
+            embedder = LiteLLMEmbedder(config=RagConfig(_env_file=None))
+            result = embedder.embed(texts)
+
+        assert mock_embed.call_count == 2
+        assert len(result) == n_texts
+        assert result == fake_vectors
 
     def test_embed_single_text_returns_single_vector(self) -> None:
         """embed() with one text returns a list containing exactly one vector."""

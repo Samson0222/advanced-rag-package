@@ -16,6 +16,7 @@ class TestRagConfig:
             "QDRANT_COLLECTION",
             "WEB_SEARCH_PROVIDER",
             "TAVILY_API_KEY",
+            "VECTOR_DIMENSION",
             "L1_RETRIEVAL_LIMIT",
             "L3_FINAL_CONTEXT_LIMIT",
         ]:
@@ -31,6 +32,7 @@ class TestRagConfig:
         assert config.QDRANT_COLLECTION == "rag_default"
         assert config.WEB_SEARCH_PROVIDER == "duckduckgo"
         assert config.TAVILY_API_KEY is None
+        assert config.VECTOR_DIMENSION == 1536
         assert config.L1_RETRIEVAL_LIMIT == 100
         assert config.L3_FINAL_CONTEXT_LIMIT == 5
 
@@ -62,13 +64,36 @@ class TestRagConfig:
         assert config.QDRANT_PATH == "/tmp/test_qdrant"
 
     def test_env_var_overrides_web_search_provider(self, monkeypatch):
-        """WEB_SEARCH_PROVIDER env var overrides the default."""
+        """WEB_SEARCH_PROVIDER env var overrides the default (tavily requires its API key)."""
         monkeypatch.setenv("WEB_SEARCH_PROVIDER", "tavily")
+        monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-key-override")
 
         from advanced_rag.config import RagConfig
 
         config = RagConfig(_env_file=None)
         assert config.WEB_SEARCH_PROVIDER == "tavily"
+
+    def test_tavily_provider_without_api_key_raises_configuration_error(
+        self, monkeypatch
+    ):
+        """Selecting tavily as WEB_SEARCH_PROVIDER without TAVILY_API_KEY raises RagConfigurationError."""
+        monkeypatch.setenv("WEB_SEARCH_PROVIDER", "tavily")
+        monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+
+        from advanced_rag.config import RagConfig, RagConfigurationError
+
+        with pytest.raises(RagConfigurationError, match="TAVILY_API_KEY"):
+            RagConfig(_env_file=None)
+
+    def test_invalid_web_search_provider_raises_validation_error(self, monkeypatch):
+        """An unrecognised WEB_SEARCH_PROVIDER value raises ValidationError."""
+        monkeypatch.setenv("WEB_SEARCH_PROVIDER", "bing")
+
+        from advanced_rag.config import RagConfig
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            RagConfig(_env_file=None)
 
     def test_tavily_api_key_loaded_from_env(self, monkeypatch):
         """TAVILY_API_KEY is correctly loaded from the environment when set."""
@@ -187,6 +212,18 @@ class TestChunkMetadata:
                 token_count="not-an-int",  # type: ignore[arg-type]
             )
 
+    def test_invalid_content_type_raises_validation_error(self):
+        """An unrecognised content_type value raises ValidationError (Literal enforcement)."""
+        from advanced_rag.core.schemas import ChunkMetadata
+
+        with pytest.raises(ValidationError):
+            ChunkMetadata(
+                doc_id="doc.pdf",
+                chunk_id="abc-123",
+                content_type="invalid_type",  # type: ignore[arg-type]
+                token_count=100,
+            )
+
     def test_model_dump_returns_plain_dict(self):
         """model_dump() returns a plain dict conforming to Pydantic V2 API."""
         from advanced_rag.core.schemas import ChunkMetadata
@@ -255,12 +292,19 @@ class TestAgentState:
         assert annotations["retries"] is int
 
     def test_agent_state_documents_annotated_as_list_of_document(self):
-        """AgentState documents field is annotated as list[Document]."""
+        """AgentState documents field uses Annotated[list[Document], operator.add] for LangGraph append semantics."""
+        import operator
+        from typing import Annotated, get_args, get_origin
+
         from langchain_core.documents import Document
 
         from advanced_rag.core.state import AgentState
 
-        assert AgentState.__annotations__["documents"] == list[Document]
+        ann = AgentState.__annotations__["documents"]
+        assert get_origin(ann) is Annotated
+        type_arg, reducer = get_args(ann)
+        assert type_arg == list[Document]
+        assert reducer is operator.add
 
     def test_agent_state_supports_non_zero_retries_and_web_fallback(self):
         """AgentState correctly stores non-default retry count and web_fallback=True."""

@@ -213,17 +213,22 @@ class TestGetWebSearchProvider:
         from advanced_rag.config import RagConfigurationError
         from advanced_rag.tools.web_search import get_web_search_provider
 
-        with pytest.raises(RagConfigurationError, match="google"):
-            get_web_search_provider(_make_config(WEB_SEARCH_PROVIDER="google"))
+        # RagConfig's Literal type prevents "google" at creation time, so we
+        # bypass validation to test get_web_search_provider's own guard.
+        config = _make_config()
+        object.__setattr__(config, "WEB_SEARCH_PROVIDER", "google")
 
-    def test_matching_is_case_insensitive(self) -> None:
+        with pytest.raises(RagConfigurationError, match="google"):
+            get_web_search_provider(config)
+
+    def test_duckduckgo_provider_returned_by_default(self) -> None:
         from advanced_rag.tools.web_search import (
             DuckDuckGoSearch,
             get_web_search_provider,
         )
 
         provider = get_web_search_provider(
-            _make_config(WEB_SEARCH_PROVIDER="DuckDuckGo")
+            _make_config(WEB_SEARCH_PROVIDER="duckduckgo")
         )
 
         assert isinstance(provider, DuckDuckGoSearch)

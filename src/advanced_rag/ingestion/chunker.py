@@ -7,6 +7,60 @@ import uuid
 
 from advanced_rag.core.schemas import Chunk, ChunkMetadata
 
+# Matches CJK Unified Ideographs, Extension A, Compatibility Ideographs,
+# Japanese Hiragana/Katakana, and Korean Hangul Syllables.
+_CJK_RE = re.compile(
+    r"[一-鿿"  # CJK Unified Ideographs
+    r"㐀-䶿"  # CJK Extension A
+    r"豈-﫿"  # CJK Compatibility Ideographs
+    r"぀-ヿ"  # Japanese Hiragana / Katakana
+    r"가-힯]"  # Korean Hangul Syllables
+)
+
+# Matches the start of a Markdown code fence (``` optionally followed by a language tag).
+_FENCE_RE = re.compile(r"^\s{0,3}```")
+
+
+def _tokenize(text: str) -> list[str]:
+    """Split text into tokens treating each CJK character as one independent token.
+
+    Non-CJK content is split by whitespace.  This avoids the mismatch between
+    byte-level subword tokenisers (which split CJK chars individually) and a naïve
+    whitespace split (which would count an entire CJK sentence as a single token).
+
+    Args:
+        text: Input string.
+
+    Returns:
+        Ordered list of token strings.
+    """
+    tokens: list[str] = []
+    current: list[str] = []
+
+    for ch in text:
+        if _CJK_RE.match(ch):
+            if current:
+                word = "".join(current).strip()
+                if word:
+                    tokens.append(word)
+                current = []
+            tokens.append(ch)
+        elif ch.isspace():
+            if current:
+                word = "".join(current).strip()
+                if word:
+                    tokens.append(word)
+                current = []
+        else:
+            current.append(ch)
+
+    if current:
+        word = "".join(current).strip()
+        if word:
+            tokens.append(word)
+
+    return tokens
+
 
 def _build_heading_path(h1: str | None, h2: str | None) -> str | None:
     """Combine H1 and H2 labels into a breadcrumb string.
@@ -51,6 +105,7 @@ def _parse_sections(text: str) -> list[tuple[str | None, str]]:
     current_h1: str | None = None
     current_h2: str | None = None
     current_lines: list[str] = []
+    in_code_block: bool = False
 
     def _flush() -> None:
         content = "\n".join(current_lines).strip()
@@ -58,12 +113,18 @@ def _parse_sections(text: str) -> list[tuple[str | None, str]]:
             sections.append((_build_heading_path(current_h1, current_h2), content))
 
     for line in lines:
-        if h1_re.match(line):
+        # Toggle code-fence state; a '#' inside a code block is NOT a heading.
+        if _FENCE_RE.match(line):
+            in_code_block = not in_code_block
+            current_lines.append(line)
+            continue
+
+        if not in_code_block and h1_re.match(line):
             _flush()
             current_lines = []
             current_h1 = f"# {h1_re.match(line).group(1).strip()}"  # type: ignore[union-attr]
             current_h2 = None
-        elif h2_re.match(line):
+        elif not in_code_block and h2_re.match(line):
             _flush()
             current_lines = []
             current_h2 = f"## {h2_re.match(line).group(1).strip()}"  # type: ignore[union-attr]
@@ -128,6 +189,9 @@ class MarkdownChunker:
     ) -> list[Chunk]:
         """Apply sliding-window splitting to a single section's content.
 
+        Uses CJK-aware tokenisation so a block of Chinese/Japanese/Korean text
+        is not treated as a single token by whitespace splitting.
+
         Args:
             content: Section text (already stripped).
             heading_path: Heading breadcrumb for this section.
@@ -136,21 +200,21 @@ class MarkdownChunker:
         Returns:
             One or more :class:`~advanced_rag.core.schemas.Chunk` objects.
         """
-        words = content.split()
-        if len(words) <= self.max_tokens:
-            return [self._make_chunk(content, words, heading_path, doc_id)]
+        tokens = _tokenize(content)
+        if len(tokens) <= self.max_tokens:
+            return [self._make_chunk(content, tokens, heading_path, doc_id)]
 
         result: list[Chunk] = []
         start = 0
-        while start < len(words):
-            end = min(start + self.max_tokens, len(words))
-            window_words = words[start:end]
+        while start < len(tokens):
+            end = min(start + self.max_tokens, len(tokens))
+            window_tokens = tokens[start:end]
             result.append(
                 self._make_chunk(
-                    " ".join(window_words), window_words, heading_path, doc_id
+                    " ".join(window_tokens), window_tokens, heading_path, doc_id
                 )
             )
-            if end == len(words):
+            if end == len(tokens):
                 break
             start = end - self.overlap_tokens
         return result
@@ -158,7 +222,7 @@ class MarkdownChunker:
     @staticmethod
     def _make_chunk(
         content: str,
-        words: list[str],
+        tokens: list[str],
         heading_path: str | None,
         doc_id: str,
     ) -> Chunk:
@@ -166,7 +230,7 @@ class MarkdownChunker:
 
         Args:
             content: The chunk's text content.
-            words: Pre-split word list used for token_count.
+            tokens: Pre-tokenised list used for token_count.
             heading_path: Heading breadcrumb.
             doc_id: Source document identifier.
 
@@ -180,6 +244,6 @@ class MarkdownChunker:
                 chunk_id=str(uuid.uuid4()),
                 heading_path=heading_path,
                 content_type="raw",
-                token_count=len(words),
+                token_count=len(tokens),
             ),
         )

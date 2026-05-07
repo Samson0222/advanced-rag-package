@@ -1,5 +1,7 @@
 """Pydantic V2 data models for vector database payloads."""
 
+from typing import Literal
+
 from pydantic import BaseModel
 
 
@@ -19,7 +21,7 @@ class ChunkMetadata(BaseModel):
     doc_id: str
     chunk_id: str
     heading_path: str | None = None
-    content_type: str = "raw"
+    content_type: Literal["raw", "summary", "raptor_node", "web_search"] = "raw"
     token_count: int
 
 

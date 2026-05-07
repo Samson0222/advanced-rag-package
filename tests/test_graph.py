@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -56,91 +56,99 @@ def _make_document(content: str = "doc content", **meta_kwargs):
 
 
 class TestMakeRetrieveNode:
-    """Tests for the retrieve_node factory."""
+    """Tests for the retrieve_node factory.
 
-    def test_retrieve_node_calls_searcher_with_question(self) -> None:
+    retrieve_node is async (it awaits RagSearcher.search), so all tests are
+    async and use AsyncMock for the searcher.
+    """
+
+    async def test_retrieve_node_calls_searcher_with_question(self) -> None:
         from advanced_rag.graph.nodes import make_retrieve_node
 
         mock_searcher = Mock()
-        mock_searcher.search.return_value = []
+        mock_searcher.search = AsyncMock(return_value=[])
 
         node = make_retrieve_node(mock_searcher)
-        node(_make_agent_state(question="my exact question"))
+        await node(_make_agent_state(question="my exact question"))
 
-        mock_searcher.search.assert_called_once_with("my exact question")
+        mock_searcher.search.assert_called_once_with("my exact question", mode="advanced")
 
-    def test_retrieve_node_returns_documents_key(self) -> None:
+    async def test_retrieve_node_returns_documents_key(self) -> None:
         from advanced_rag.graph.nodes import make_retrieve_node
 
         mock_searcher = Mock()
-        mock_searcher.search.return_value = [_make_search_result()]
+        mock_searcher.search = AsyncMock(return_value=[_make_search_result()])
 
         node = make_retrieve_node(mock_searcher)
-        update = node(_make_agent_state())
+        update = await node(_make_agent_state())
 
         assert "documents" in update
 
-    def test_retrieve_node_converts_search_results_to_documents(self) -> None:
+    async def test_retrieve_node_converts_search_results_to_documents(self) -> None:
         from advanced_rag.graph.nodes import make_retrieve_node
         from langchain_core.documents import Document
 
         mock_searcher = Mock()
-        mock_searcher.search.return_value = [_make_search_result(content="hello world")]
+        mock_searcher.search = AsyncMock(return_value=[_make_search_result(content="hello world")])
 
         node = make_retrieve_node(mock_searcher)
-        update = node(_make_agent_state())
+        update = await node(_make_agent_state())
 
         assert len(update["documents"]) == 1
         assert isinstance(update["documents"][0], Document)
 
-    def test_retrieve_node_document_page_content_matches_result_content(self) -> None:
+    async def test_retrieve_node_document_page_content_matches_result_content(self) -> None:
         from advanced_rag.graph.nodes import make_retrieve_node
 
         mock_searcher = Mock()
-        mock_searcher.search.return_value = [
-            _make_search_result(content="unique content abc")
-        ]
+        mock_searcher.search = AsyncMock(
+            return_value=[_make_search_result(content="unique content abc")]
+        )
 
         node = make_retrieve_node(mock_searcher)
-        update = node(_make_agent_state())
+        update = await node(_make_agent_state())
 
         assert update["documents"][0].page_content == "unique content abc"
 
-    def test_retrieve_node_document_metadata_contains_doc_id(self) -> None:
+    async def test_retrieve_node_document_metadata_contains_doc_id(self) -> None:
         from advanced_rag.graph.nodes import make_retrieve_node
 
         mock_searcher = Mock()
-        mock_searcher.search.return_value = [_make_search_result(chunk_id="chunk-abc")]
+        mock_searcher.search = AsyncMock(
+            return_value=[_make_search_result(chunk_id="chunk-abc")]
+        )
 
         node = make_retrieve_node(mock_searcher)
-        update = node(_make_agent_state())
+        update = await node(_make_agent_state())
 
         assert "chunk_id" in update["documents"][0].metadata
         assert update["documents"][0].metadata["chunk_id"] == "chunk-abc"
 
-    def test_retrieve_node_returns_empty_list_when_no_results(self) -> None:
+    async def test_retrieve_node_returns_empty_list_when_no_results(self) -> None:
         from advanced_rag.graph.nodes import make_retrieve_node
 
         mock_searcher = Mock()
-        mock_searcher.search.return_value = []
+        mock_searcher.search = AsyncMock(return_value=[])
 
         node = make_retrieve_node(mock_searcher)
-        update = node(_make_agent_state())
+        update = await node(_make_agent_state())
 
         assert update["documents"] == []
 
-    def test_retrieve_node_preserves_multiple_results(self) -> None:
+    async def test_retrieve_node_preserves_multiple_results(self) -> None:
         from advanced_rag.graph.nodes import make_retrieve_node
 
         mock_searcher = Mock()
-        mock_searcher.search.return_value = [
-            _make_search_result("c1"),
-            _make_search_result("c2"),
-            _make_search_result("c3"),
-        ]
+        mock_searcher.search = AsyncMock(
+            return_value=[
+                _make_search_result("c1"),
+                _make_search_result("c2"),
+                _make_search_result("c3"),
+            ]
+        )
 
         node = make_retrieve_node(mock_searcher)
-        update = node(_make_agent_state())
+        update = await node(_make_agent_state())
 
         assert len(update["documents"]) == 3
 
@@ -257,6 +265,38 @@ class TestMakeGradeDocumentsNode:
 
         assert "documents" in update
 
+    def test_grade_increments_retries_by_one(self) -> None:
+        from advanced_rag.graph.nodes import make_grade_documents_node
+
+        with patch("advanced_rag.graph.nodes.litellm") as mock_litellm:
+            mock_litellm.completion.return_value = _mock_litellm_response("yes")
+
+            node = make_grade_documents_node(_make_config())
+            update = node(_make_agent_state(documents=[_make_document()], retries=0))
+
+        assert update["retries"] == 1
+
+    def test_grade_increments_retries_from_nonzero(self) -> None:
+        from advanced_rag.graph.nodes import make_grade_documents_node
+
+        with patch("advanced_rag.graph.nodes.litellm") as mock_litellm:
+            mock_litellm.completion.return_value = _mock_litellm_response("yes")
+
+            node = make_grade_documents_node(_make_config())
+            update = node(_make_agent_state(documents=[_make_document()], retries=1))
+
+        assert update["retries"] == 2
+
+    def test_grade_empty_docs_also_increments_retries(self) -> None:
+        from advanced_rag.graph.nodes import make_grade_documents_node
+
+        with patch("advanced_rag.graph.nodes.litellm") as mock_litellm:
+            node = make_grade_documents_node(_make_config())
+            update = node(_make_agent_state(documents=[], retries=0))
+
+        assert update["retries"] == 1
+        mock_litellm.completion.assert_not_called()
+
 
 # ─── make_web_search_node ─────────────────────────────────────────────────────
 
@@ -313,7 +353,7 @@ class TestMakeWebSearchNode:
         old_doc = _make_document("old retrieved content")
         update = node(_make_agent_state(documents=[old_doc]))
 
-        # Web search replaces, not appends
+        # Node returns only the new web docs; LangGraph's reducer handles merging
         assert len(update["documents"]) == 1
         assert update["documents"][0].page_content == "fresh web content"
 
@@ -433,39 +473,79 @@ class TestMakeGenerateNode:
 
 
 class TestRouteAfterGrading:
-    """Tests for the conditional edge routing function."""
+    """Tests for the conditional edge routing function (config-injected factory)."""
 
-    def test_routes_to_web_search_when_web_fallback_is_true(self) -> None:
-        from advanced_rag.graph.edges import route_after_grading
+    def _make_route(self, **config_kwargs):
+        """Create a routing closure bound to a config."""
+        from advanced_rag.graph.edges import make_route_after_grading
 
-        result = route_after_grading(_make_agent_state(web_fallback=True))
+        return make_route_after_grading(_make_config(**config_kwargs))
+
+    def test_routes_to_web_search_when_web_fallback_true_and_retries_below_max(
+        self,
+    ) -> None:
+        route = self._make_route()
+        result = route(_make_agent_state(web_fallback=True, retries=1))
 
         assert result == "web_search_node"
 
     def test_routes_to_generate_when_web_fallback_is_false(self) -> None:
-        from advanced_rag.graph.edges import route_after_grading
-
-        result = route_after_grading(
+        route = self._make_route()
+        result = route(
             _make_agent_state(documents=[_make_document()], web_fallback=False)
         )
 
         assert result == "generate_node"
 
     def test_returns_string(self) -> None:
-        from advanced_rag.graph.edges import route_after_grading
-
-        result = route_after_grading(_make_agent_state(web_fallback=False))
+        route = self._make_route()
+        result = route(_make_agent_state(web_fallback=False))
 
         assert isinstance(result, str)
 
     def test_routes_to_web_search_when_documents_empty_and_web_fallback_true(
         self,
     ) -> None:
-        from advanced_rag.graph.edges import route_after_grading
-
-        result = route_after_grading(_make_agent_state(documents=[], web_fallback=True))
+        route = self._make_route()
+        result = route(_make_agent_state(documents=[], web_fallback=True, retries=0))
 
         assert result == "web_search_node"
+
+    def test_routes_to_generate_when_max_retries_reached_with_web_fallback(
+        self,
+    ) -> None:
+        """retries >= MAX_RETRIES forces generate regardless of web_fallback=True."""
+        route = self._make_route()  # MAX_RETRIES=2 by default
+        result = route(_make_agent_state(web_fallback=True, retries=2))
+
+        assert result == "generate_node"
+
+    def test_routes_to_generate_when_retries_exceed_max(self) -> None:
+        route = self._make_route()
+        result = route(_make_agent_state(web_fallback=True, retries=5))
+
+        assert result == "generate_node"
+
+    def test_routes_to_generate_at_exact_max_retries_boundary(self) -> None:
+        """retries=1 still allows web search; retries=2 forces generate."""
+        route = self._make_route()
+
+        assert route(_make_agent_state(web_fallback=True, retries=1)) == "web_search_node"
+        assert route(_make_agent_state(web_fallback=True, retries=2)) == "generate_node"
+
+    def test_custom_max_retries_from_config_is_respected(self) -> None:
+        """MAX_RETRIES=1 forces generate after a single retry."""
+        route = self._make_route(MAX_RETRIES=1)
+
+        assert route(_make_agent_state(web_fallback=True, retries=0)) == "web_search_node"
+        assert route(_make_agent_state(web_fallback=True, retries=1)) == "generate_node"
+
+    def test_high_max_retries_allows_multiple_web_search_cycles(self) -> None:
+        """MAX_RETRIES=5 still allows routing to web_search at retries=4."""
+        route = self._make_route(MAX_RETRIES=5)
+
+        assert route(_make_agent_state(web_fallback=True, retries=4)) == "web_search_node"
+        assert route(_make_agent_state(web_fallback=True, retries=5)) == "generate_node"
 
 
 # ─── build_rag_graph ──────────────────────────────────────────────────────────
@@ -513,14 +593,17 @@ class TestBuildRagGraph:
 
         assert graph is not None
 
-    def test_graph_invoke_produces_generation_via_direct_path(self) -> None:
-        """End-to-end test: relevant docs → grade yes → generate → answer."""
+    async def test_graph_invoke_produces_generation_via_direct_path(self) -> None:
+        """End-to-end: relevant docs → grade yes (retries=1) → generate → answer."""
         from advanced_rag.graph.builder import build_rag_graph
         from advanced_rag.tools.web_search import NoSearch
 
         mock_searcher = Mock()
-        mock_searcher.search.return_value = [_make_search_result("c1", "relevant text")]
+        mock_searcher.search = AsyncMock(
+            return_value=[_make_search_result("c1", "relevant text")]
+        )
 
+        # LLM calls: [grade_yes, generate]
         grade_response = _mock_litellm_response("yes")
         generate_response = _mock_litellm_response("The final answer.")
         responses = [grade_response, generate_response]
@@ -539,7 +622,7 @@ class TestBuildRagGraph:
                 config=_make_config(),
                 web_provider=NoSearch(),
             )
-            result = graph.invoke(
+            result = await graph.ainvoke(
                 {
                     "question": "test query",
                     "documents": [],
@@ -552,16 +635,24 @@ class TestBuildRagGraph:
 
         assert result["generation"] == "The final answer."
 
-    def test_graph_invoke_triggers_web_search_when_docs_graded_irrelevant(self) -> None:
-        """End-to-end test: irrelevant docs → grade no → web search → generate."""
+    async def test_graph_invoke_triggers_web_search_when_docs_graded_irrelevant(
+        self,
+    ) -> None:
+        """End-to-end: cyclic CRAG loop with web search fallback.
+
+        Flow:
+          retrieve → grade(no, retries=1) → web_search →
+          grade(no+yes, retries=2) → [max retries forced] generate
+        LLM calls: grade(irrelevant) × 2 + grade(web_doc) × 1 + generate × 1 = 4
+        """
         from advanced_rag.graph.builder import build_rag_graph
         from advanced_rag.tools.web_search import WebSearchProvider
         from langchain_core.documents import Document
 
         mock_searcher = Mock()
-        mock_searcher.search.return_value = [
-            _make_search_result("c1", "irrelevant text")
-        ]
+        mock_searcher.search = AsyncMock(
+            return_value=[_make_search_result("c1", "irrelevant text")]
+        )
 
         web_doc = Document(
             page_content="**Web Result**\nWeb body text.\n[Source](https://example.com)",
@@ -575,9 +666,15 @@ class TestBuildRagGraph:
         mock_provider = Mock(spec=WebSearchProvider)
         mock_provider.search.return_value = [web_doc]
 
-        grade_response = _mock_litellm_response("no")
-        generate_response = _mock_litellm_response("Web-sourced answer.")
-        responses = [grade_response, generate_response]
+        # Pass 1: grade [irrelevant_doc] → "no"
+        # Pass 2: grade [irrelevant_doc, web_doc] → "no", "yes"
+        # Generate → answer
+        responses = [
+            _mock_litellm_response("no"),               # pass-1: irrelevant_doc
+            _mock_litellm_response("no"),               # pass-2: irrelevant_doc
+            _mock_litellm_response("yes"),              # pass-2: web_doc
+            _mock_litellm_response("Web-sourced answer."),  # generate
+        ]
         call_idx = [0]
 
         def side_effect(*args, **kwargs):
@@ -593,7 +690,7 @@ class TestBuildRagGraph:
                 config=_make_config(),
                 web_provider=mock_provider,
             )
-            result = graph.invoke(
+            result = await graph.ainvoke(
                 {
                     "question": "test query",
                     "documents": [],
@@ -606,3 +703,68 @@ class TestBuildRagGraph:
 
         mock_provider.search.assert_called_once()
         assert result["generation"] == "Web-sourced answer."
+
+    async def test_graph_invoke_forces_generate_at_max_retries(self) -> None:
+        """End-to-end: both pass-1 and pass-2 grade all docs as irrelevant.
+
+        At retries=2 the router forces generate even with web_fallback=True,
+        preventing an infinite loop.
+        LLM calls: grade(irrelevant) × 1 + grade(irrelevant + web_doc both no) × 2 + generate × 1 = 4
+        """
+        from advanced_rag.graph.builder import build_rag_graph
+        from advanced_rag.tools.web_search import WebSearchProvider
+        from langchain_core.documents import Document
+
+        mock_searcher = Mock()
+        mock_searcher.search = AsyncMock(
+            return_value=[_make_search_result("c1", "irrelevant text")]
+        )
+
+        web_doc = Document(
+            page_content="Also irrelevant web content",
+            metadata={
+                "url": "https://example.com",
+                "source": "web_search",
+                "doc_id": "https://example.com",
+                "chunk_id": "https://example.com",
+            },
+        )
+        mock_provider = Mock(spec=WebSearchProvider)
+        mock_provider.search.return_value = [web_doc]
+
+        # All grading returns "no"; generate is forced by max-retries guard
+        responses = [
+            _mock_litellm_response("no"),   # pass-1: irrelevant_doc
+            _mock_litellm_response("no"),   # pass-2: irrelevant_doc
+            _mock_litellm_response("no"),   # pass-2: web_doc also irrelevant
+            _mock_litellm_response("Forced answer with no good context."),
+        ]
+        call_idx = [0]
+
+        def side_effect(*args, **kwargs):
+            resp = responses[min(call_idx[0], len(responses) - 1)]
+            call_idx[0] += 1
+            return resp
+
+        with patch("advanced_rag.graph.nodes.litellm") as mock_litellm:
+            mock_litellm.completion.side_effect = side_effect
+
+            graph = build_rag_graph(
+                searcher=mock_searcher,
+                config=_make_config(),
+                web_provider=mock_provider,
+            )
+            result = await graph.ainvoke(
+                {
+                    "question": "test query",
+                    "documents": [],
+                    "web_fallback": False,
+                    "generation": "",
+                    "retries": 0,
+                },
+                config={"configurable": {"thread_id": "test-thread-3"}},
+            )
+
+        # Web search triggered exactly once, then max-retries forced generation
+        mock_provider.search.assert_called_once()
+        assert result["generation"] == "Forced answer with no good context."

@@ -2,14 +2,28 @@
 
 from __future__ import annotations
 
+import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
+from fastembed import SparseTextEmbedding
 from qdrant_client import QdrantClient
-from qdrant_client.models import Distance, PointIdsList, PointStruct, VectorParams
+from qdrant_client.models import (
+    Distance,
+    NamedSparseVector,
+    NamedVector,
+    PointIdsList,
+    PointStruct,
+    SparseIndexParams,
+    SparseVector,
+    SparseVectorParams,
+    VectorParams,
+)
 
 from advanced_rag.config import RagConfig
 from advanced_rag.core.schemas import Chunk, ChunkMetadata
+
+logger = logging.getLogger(__name__)
 
 
 class VectorDatabaseError(Exception):
@@ -23,7 +37,7 @@ class SearchResult:
     Attributes:
         content: The text content of the matched chunk.
         metadata: The :class:`~advanced_rag.core.schemas.ChunkMetadata` of the chunk.
-        score: Cosine similarity score returned by Qdrant (higher is more similar).
+        score: Similarity score (cosine for dense, RRF-merged after fusion).
     """
 
     content: str
@@ -35,12 +49,12 @@ class BaseVectorStore(ABC):
     """Abstract base class defining the vector store contract.
 
     All concrete implementations must provide :meth:`upsert`, :meth:`search`,
-    and :meth:`delete`.
+    :meth:`sparse_search`, and :meth:`delete`.
     """
 
     @abstractmethod
     def upsert(self, chunks: list[Chunk], embeddings: list[list[float]]) -> None:
-        """Persist chunks and their embedding vectors.
+        """Persist chunks with their dense embedding vectors.
 
         Args:
             chunks: Chunk objects containing text content and metadata.
@@ -49,10 +63,22 @@ class BaseVectorStore(ABC):
 
     @abstractmethod
     def search(self, query_vector: list[float], limit: int) -> list[SearchResult]:
-        """Perform a nearest-neighbour search.
+        """Perform a dense nearest-neighbour search.
 
         Args:
             query_vector: Query embedding vector.
+            limit: Maximum number of results to return.
+
+        Returns:
+            Ordered list of :class:`SearchResult` objects (highest score first).
+        """
+
+    @abstractmethod
+    def sparse_search(self, query: str, limit: int) -> list[SearchResult]:
+        """Perform a native sparse (BM25/SPLADE) keyword search.
+
+        Args:
+            query: Raw query string; sparse embeddings are generated internally.
             limit: Maximum number of results to return.
 
         Returns:
@@ -69,7 +95,11 @@ class BaseVectorStore(ABC):
 
 
 class QdrantVectorStore(BaseVectorStore):
-    """Qdrant-backed vector store initialised from :class:`~advanced_rag.config.RagConfig`.
+    """Qdrant-backed vector store with true hybrid search (dense + sparse).
+
+    The collection stores two named vector types:
+    - ``"dense"``: cosine-similarity vectors from a text embedder.
+    - ``"sparse"``: BM25 sparse vectors generated via fastembed.
 
     Supports both in-memory (``QDRANT_PATH=":memory:"``) and on-disk storage.
     The collection is created automatically on first use if it does not exist.
@@ -77,21 +107,23 @@ class QdrantVectorStore(BaseVectorStore):
     Attributes:
         _client: The underlying :class:`qdrant_client.QdrantClient` instance.
         _collection: The Qdrant collection name from config.
+        _sparse_model: fastembed :class:`SparseTextEmbedding` for BM25 encoding.
 
     Example:
-        >>> store = QdrantVectorStore(config=RagConfig(), vector_size=1536)
+        >>> store = QdrantVectorStore(config=RagConfig())
         >>> store.upsert(chunks, embeddings)
-        >>> results = store.search(query_vector, limit=5)
+        >>> dense_results = store.search(query_vector, limit=5)
+        >>> sparse_results = store.sparse_search("my query", limit=5)
     """
 
-    def __init__(self, config: RagConfig, vector_size: int = 1536) -> None:
-        """Initialise the Qdrant client and ensure the collection exists.
+    SPARSE_MODEL: str = "Qdrant/bm25"
+
+    def __init__(self, config: RagConfig) -> None:
+        """Initialise the Qdrant client, sparse model, and ensure the collection exists.
 
         Args:
-            config: Application configuration providing ``QDRANT_PATH`` and
-                ``QDRANT_COLLECTION``.
-            vector_size: Dimensionality of the embedding vectors stored in this
-                collection. Must match the output of the configured embedder.
+            config: Application configuration providing ``QDRANT_PATH``,
+                ``QDRANT_COLLECTION``, and ``VECTOR_DIMENSION``.
 
         Raises:
             VectorDatabaseError: If the Qdrant client cannot be created or the
@@ -100,14 +132,22 @@ class QdrantVectorStore(BaseVectorStore):
         try:
             self._client = QdrantClient(path=config.QDRANT_PATH)
             self._collection: str = config.QDRANT_COLLECTION
+            self._sparse_model = SparseTextEmbedding(model_name=self.SPARSE_MODEL)
 
             if not self._client.collection_exists(self._collection):
                 self._client.create_collection(
                     collection_name=self._collection,
-                    vectors_config=VectorParams(
-                        size=vector_size,
-                        distance=Distance.COSINE,
-                    ),
+                    vectors_config={
+                        "dense": VectorParams(
+                            size=config.VECTOR_DIMENSION,
+                            distance=Distance.COSINE,
+                        )
+                    },
+                    sparse_vectors_config={
+                        "sparse": SparseVectorParams(
+                            index=SparseIndexParams(on_disk=False)
+                        )
+                    },
                 )
         except VectorDatabaseError:
             raise
@@ -117,11 +157,14 @@ class QdrantVectorStore(BaseVectorStore):
             ) from exc
 
     def upsert(self, chunks: list[Chunk], embeddings: list[list[float]]) -> None:
-        """Store chunk vectors in the Qdrant collection.
+        """Store chunk vectors (dense + sparse) in the Qdrant collection.
+
+        Sparse embeddings are generated automatically from chunk content via the
+        internal fastembed BM25 model.
 
         Args:
             chunks: Chunk objects to persist.
-            embeddings: Embedding vectors aligned with *chunks*.
+            embeddings: Dense embedding vectors aligned with *chunks*.
 
         Raises:
             VectorDatabaseError: If the Qdrant upsert operation fails.
@@ -129,20 +172,33 @@ class QdrantVectorStore(BaseVectorStore):
         if not chunks:
             return
         try:
+            texts = [chunk.content for chunk in chunks]
+            sparse_embeddings = list(self._sparse_model.embed(texts))
+
             points = [
                 PointStruct(
                     id=chunk.metadata.chunk_id,
-                    vector=embedding,
+                    vector={
+                        "dense": embedding,
+                        "sparse": SparseVector(
+                            indices=sparse_emb.indices.tolist(),
+                            values=sparse_emb.values.tolist(),
+                        ),
+                    },
                     payload={**chunk.metadata.model_dump(), "content": chunk.content},
                 )
-                for chunk, embedding in zip(chunks, embeddings)
+                for chunk, embedding, sparse_emb in zip(
+                    chunks, embeddings, sparse_embeddings
+                )
             ]
             self._client.upsert(collection_name=self._collection, points=points)
+        except VectorDatabaseError:
+            raise
         except Exception as exc:
             raise VectorDatabaseError(f"Upsert failed: {exc}") from exc
 
     def search(self, query_vector: list[float], limit: int) -> list[SearchResult]:
-        """Run a cosine-similarity search against the collection.
+        """Run a cosine-similarity search against the dense vector index.
 
         Args:
             query_vector: The query embedding vector.
@@ -157,14 +213,15 @@ class QdrantVectorStore(BaseVectorStore):
         try:
             scored_points = self._client.search(
                 collection_name=self._collection,
-                query_vector=query_vector,
+                query_vector=NamedVector(name="dense", vector=query_vector),
                 limit=limit,
             )
             return [
                 SearchResult(
                     content=p.payload.get("content", ""),
-                    metadata=ChunkMetadata(
-                        **{k: v for k, v in p.payload.items() if k != "content"}
+                    metadata=ChunkMetadata.model_validate(
+                        {k: v for k, v in p.payload.items() if k != "content"},
+                        from_attributes=True,
                     ),
                     score=p.score,
                 )
@@ -172,6 +229,50 @@ class QdrantVectorStore(BaseVectorStore):
             ]
         except Exception as exc:
             raise VectorDatabaseError(f"Search failed: {exc}") from exc
+
+    def sparse_search(self, query: str, limit: int) -> list[SearchResult]:
+        """Run a native sparse (BM25) search against the sparse vector index.
+
+        Generates a BM25 sparse embedding for *query* via fastembed and queries
+        the collection's ``"sparse"`` named vector index.
+
+        Args:
+            query: Raw query string to embed and search.
+            limit: Maximum number of results to return.
+
+        Returns:
+            Ordered list of :class:`SearchResult` (highest BM25 score first).
+
+        Raises:
+            VectorDatabaseError: If the sparse embedding or Qdrant search fails.
+        """
+        try:
+            sparse_embeddings = list(self._sparse_model.embed([query]))
+            sparse_emb = sparse_embeddings[0]
+            scored_points = self._client.search(
+                collection_name=self._collection,
+                query_vector=NamedSparseVector(
+                    name="sparse",
+                    vector=SparseVector(
+                        indices=sparse_emb.indices.tolist(),
+                        values=sparse_emb.values.tolist(),
+                    ),
+                ),
+                limit=limit,
+            )
+            return [
+                SearchResult(
+                    content=p.payload.get("content", ""),
+                    metadata=ChunkMetadata.model_validate(
+                        {k: v for k, v in p.payload.items() if k != "content"},
+                        from_attributes=True,
+                    ),
+                    score=p.score,
+                )
+                for p in scored_points
+            ]
+        except Exception as exc:
+            raise VectorDatabaseError(f"Sparse search failed: {exc}") from exc
 
     def delete(self, chunk_ids: list[str]) -> None:
         """Remove points from the collection by chunk ID.

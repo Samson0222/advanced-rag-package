@@ -18,6 +18,16 @@ class WebSearchProvider(ABC):
     Concrete implementations must return results as LangChain Documents
     with Markdown-formatted ``page_content`` so the generate node can cite
     them uniformly alongside vector-retrieved chunks.
+
+    **Bringing your own provider:**  Subclass this ABC, implement :meth:`search`,
+    and pass your instance directly to :func:`~advanced_rag.graph.builder.build_rag_graph`
+    via the ``web_provider`` argument — no config changes required::
+
+        class MySearch(WebSearchProvider):
+            def search(self, query: str, max_results: int = 5) -> list[Document]:
+                ...  # call your API here
+
+        graph = build_rag_graph(searcher=searcher, config=config, web_provider=MySearch())
     """
 
     @abstractmethod
@@ -168,10 +178,15 @@ class NoSearch(WebSearchProvider):
 
 
 def get_web_search_provider(config: RagConfig) -> WebSearchProvider:
-    """Instantiate the correct :class:`WebSearchProvider` based on configuration.
+    """Instantiate the correct built-in :class:`WebSearchProvider` from configuration.
 
-    Reads ``config.WEB_SEARCH_PROVIDER`` (case-insensitive) and returns the
-    matching provider. For ``"tavily"``, ``config.TAVILY_API_KEY`` must be set.
+    Reads ``config.WEB_SEARCH_PROVIDER`` and returns the matching built-in
+    provider (``"duckduckgo"``, ``"tavily"``, or ``"none"``).  For
+    ``"tavily"``, ``config.TAVILY_API_KEY`` must be set.
+
+    This factory only covers the three built-in providers.  To use a custom
+    provider, skip this function and pass your instance directly to
+    :func:`~advanced_rag.graph.builder.build_rag_graph` via ``web_provider``.
 
     Args:
         config: Application configuration with ``WEB_SEARCH_PROVIDER`` and

@@ -33,17 +33,17 @@ RAG_SYSTEM_PROMPT: str = """<system_prompt>
     For EVERY factual claim you make, you MUST append an inline citation immediately
     after the claim using the following format:
 
-      [Source: {{doc_id}}, Chunk: {{chunk_id}}]
+      [Source: DOC_ID, Chunk: CHUNK_ID]
 
-    Where {{doc_id}} and {{chunk_id}} are taken from the metadata of the context chunk
+    Where DOC_ID and CHUNK_ID are taken from the metadata of the context chunk
     that supports the claim. A response that contains factual statements without
     citations is a protocol violation and will be rejected. Cite each supporting chunk
     exactly once per claim; if multiple chunks support the same claim, cite all of them.
   </citation_mandate>
 
-  <context>
+  <context><![CDATA[
 {context_string}
-  </context>
+]]></context>
 
   <user_query>
 {user_query}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable
 from typing import Callable
 
 import litellm
@@ -10,7 +11,7 @@ from langchain_core.documents import Document
 from advanced_rag.config import RagConfig
 from advanced_rag.core.prompts import RAG_SYSTEM_PROMPT
 from advanced_rag.core.state import AgentState
-from advanced_rag.retrieval.search import AdvancedSearcher
+from advanced_rag.retrieval.search import RagSearcher
 from advanced_rag.tools.web_search import WebSearchProvider
 
 _GRADE_PROMPT_TEMPLATE: str = (
@@ -24,23 +25,25 @@ _GRADE_PROMPT_TEMPLATE: str = (
 
 
 def make_retrieve_node(
-    searcher: AdvancedSearcher,
-) -> Callable[[AgentState], dict]:
-    """Create a retrieve node bound to *searcher*.
+    searcher: RagSearcher,
+) -> Callable[[AgentState], Awaitable[dict]]:
+    """Create an async retrieve node bound to *searcher*.
 
-    The node queries the vector store via the full L1→L2→L3 pipeline and
-    converts each :class:`~advanced_rag.retrieval.vector_store.SearchResult`
-    into a :class:`langchain_core.documents.Document`.
+    The node queries the vector store via the full L1→L2→L3 pipeline
+    (``mode="advanced"``) and converts each
+    :class:`~advanced_rag.retrieval.vector_store.SearchResult` into a
+    :class:`langchain_core.documents.Document`.
 
     Args:
         searcher: The retrieval pipeline used to fetch candidate chunks.
 
     Returns:
-        A node callable: ``(AgentState) -> dict`` with the ``documents`` key.
+        An async node callable: ``async (AgentState) -> dict`` with the
+        ``documents`` key.
     """
 
-    def retrieve_node(state: AgentState) -> dict:
-        results = searcher.search(state["question"])
+    async def retrieve_node(state: AgentState) -> dict:
+        results = await searcher.search(state["question"], mode="advanced")
         documents: list[Document] = [
             Document(
                 page_content=r.content,
@@ -61,22 +64,25 @@ def make_grade_documents_node(
     Each document in the current state is individually graded for relevance
     to the user question via a single LLM call. Documents scored ``'no'`` are
     discarded. When no relevant documents remain, ``web_fallback`` is set to
-    ``True`` to trigger the web search branch.
+    ``True`` to trigger the web search branch.  The ``retries`` counter is
+    incremented on every pass to allow the cyclic CRAG loop to detect when the
+    maximum number of retry iterations has been reached.
 
     Args:
         config: Application config providing the LLM model string.
 
     Returns:
-        A node callable: ``(AgentState) -> dict`` with ``documents`` and
-        ``web_fallback`` keys.
+        A node callable: ``(AgentState) -> dict`` with ``documents``,
+        ``web_fallback``, and ``retries`` keys.
     """
 
     def grade_documents_node(state: AgentState) -> dict:
         question = state["question"]
         documents = state["documents"]
+        retries = state["retries"] + 1
 
         if not documents:
-            return {"documents": [], "web_fallback": True}
+            return {"documents": [], "web_fallback": True, "retries": retries}
 
         filtered: list[Document] = []
         for doc in documents:
@@ -93,7 +99,7 @@ def make_grade_documents_node(
                 filtered.append(doc)
 
         web_fallback = len(filtered) == 0
-        return {"documents": filtered, "web_fallback": web_fallback}
+        return {"documents": filtered, "web_fallback": web_fallback, "retries": retries}
 
     return grade_documents_node
 

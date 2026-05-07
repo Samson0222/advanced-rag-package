@@ -16,7 +16,7 @@ from advanced_rag.ingestion.chunker import MarkdownChunker
 from advanced_rag.ingestion.embedder import LiteLLMEmbedder
 from advanced_rag.ingestion.parser import DocumentParser, ParserError
 from advanced_rag.retrieval.reranker import CrossEncoderReranker
-from advanced_rag.retrieval.search import AdvancedSearcher
+from advanced_rag.retrieval.search import RagSearcher
 from advanced_rag.retrieval.vector_store import QdrantVectorStore
 
 console = Console()
@@ -178,7 +178,7 @@ def main() -> None:
         "[bold blue]Loading cross-encoder reranker (downloads model on first run)...[/bold blue]",
         spinner="dots",
     ):
-        reranker = CrossEncoderReranker()
+        reranker = CrossEncoderReranker(config)
 
     console.print("[green]✓[/green] Cross-encoder ready")
 
@@ -191,7 +191,7 @@ def main() -> None:
 
     console.print("[green]✓[/green] Qdrant connected")
 
-    searcher = AdvancedSearcher(store, embedder, reranker, config)
+    searcher = RagSearcher(store, embedder, reranker, config)
 
     with console.status(
         "[bold blue]Compiling LangGraph CRAG...[/bold blue]", spinner="dots"
