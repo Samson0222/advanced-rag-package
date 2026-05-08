@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shlex
 import uuid
 from pathlib import Path
 from typing import Literal
@@ -47,27 +48,26 @@ _THREAD_ID = str(uuid.uuid4())
 
 
 def _ingest(
-    file_path_str: str,
+    file_paths: list[str],
     parser: DocumentParser,
     chunker: MarkdownChunker,
     embedder: LiteLLMEmbedder,
     store: QdrantVectorStore,
 ) -> None:
-    """Parse, chunk, embed, and upsert a document into the vector store.
+    """Parse, chunk, embed, and upsert one or more documents into the vector store.
 
-    If the collection already contains data the user is prompted to choose
-    between appending, replacing (wipe + re-ingest), or cancelling.
+    The collection guard prompt is shown once before processing begins.
+    Each file is then ingested sequentially; a parse failure skips that file
+    and continues with the rest.
 
     Args:
-        file_path_str: Raw path string from the user's /ingest command.
+        file_paths: List of path strings from the user's /ingest command.
         parser: DocumentParser instance for Markdown conversion.
-        chunker: MarkdownChunker instance for splitting the document.
+        chunker: MarkdownChunker instance for splitting documents.
         embedder: LiteLLMEmbedder for creating dense vectors.
         store: QdrantVectorStore to persist the chunk vectors.
     """
-    path = Path(file_path_str.strip())
-
-    # ── Guard: warn if collection already has data ─────────────────────────
+    # ── Guard: warn if collection already has data (shown once for the batch) ─
     info = store.get_collection_info()
     if info.total_chunks > 0:
         n_docs = len(info.doc_counts)
@@ -78,7 +78,7 @@ def _ingest(
         for doc_id, count in info.doc_counts.items():
             console.print(f"  [dim]• {doc_id}  ({count} chunks)[/dim]")
         console.print()
-        console.print("[dim]  [bold]a[/bold]  Append  — add new document alongside existing ones[/dim]")
+        console.print("[dim]  [bold]a[/bold]  Append  — add new document(s) alongside existing ones[/dim]")
         console.print("[dim]  [bold]r[/bold]  Replace — wipe the collection and start fresh[/dim]")
         console.print("[dim]  [bold]c[/bold]  Cancel  — abort this ingest[/dim]")
         console.print(
@@ -97,34 +97,40 @@ def _ingest(
             ):
                 store.clear()
             console.print("[green]✓[/green] Collection cleared — starting fresh\n")
-    with console.status(
-        f"[bold blue]Parsing {path.name}...[/bold blue]", spinner="dots"
-    ):
-        try:
-            markdown = parser.parse(path)
-        except ParserError as exc:
-            console.print(f"[bold red]Parser error:[/bold red] {exc}")
-            return
 
-    console.print(f"[green]✓[/green] Parsed  → {len(markdown):,} chars")
+    # ── Ingest each file ───────────────────────────────────────────────────
+    for file_path_str in file_paths:
+        path = Path(file_path_str.strip())
+        console.print(f"\n[bold cyan]── {path.name} ──[/bold cyan]")
 
-    with console.status("[bold blue]Chunking...[/bold blue]", spinner="dots"):
-        chunks = chunker.chunk(markdown, doc_id=path.name)
+        with console.status(
+            f"[bold blue]Parsing {path.name}...[/bold blue]", spinner="dots"
+        ):
+            try:
+                markdown = parser.parse(path)
+            except ParserError as exc:
+                console.print(f"[bold red]Parser error:[/bold red] {exc}")
+                continue
 
-    console.print(f"[green]✓[/green] Chunked → {len(chunks)} chunk(s)")
+        console.print(f"[green]✓[/green] Parsed  → {len(markdown):,} chars")
 
-    with console.status(
-        "[bold blue]Embedding and storing in Qdrant...[/bold blue]", spinner="dots"
-    ):
-        texts = [c.content for c in chunks]
-        embeddings = embedder.embed(texts)
-        store.upsert(chunks, embeddings)
+        with console.status("[bold blue]Chunking...[/bold blue]", spinner="dots"):
+            chunks = chunker.chunk(markdown, doc_id=path.name)
+
+        console.print(f"[green]✓[/green] Chunked → {len(chunks)} chunk(s)")
+
+        with console.status(
+            "[bold blue]Embedding and storing in Qdrant...[/bold blue]", spinner="dots"
+        ):
+            texts = [c.content for c in chunks]
+            embeddings = embedder.embed(texts)
+            store.upsert(chunks, embeddings)
+
+        console.print(f"[green]✓[/green] Stored  → [italic]{store._collection}[/italic]")
 
     console.print(
         Panel(
-            f"[bold green]'{path.name}'[/bold green] ingested successfully.\n"
-            f"[dim]{len(chunks)} chunk(s) stored in Qdrant collection "
-            f"[italic]{store._collection}[/italic][/dim]",
+            f"[bold green]{len(file_paths)} file(s)[/bold green] ingested successfully.",
             title="[bold]Ingestion Complete[/bold]",
             border_style="green",
         )
@@ -200,8 +206,8 @@ async def main() -> None:
     console.print(
         Panel(
             "[bold cyan]Advanced RAG — Interactive CLI[/bold cyan]\n\n"
-            "[dim]  [bold]/ingest <file_path>[/bold]  — parse, embed, and store a document\n"
-            "  [bold]/quit[/bold] or [bold]/exit[/bold]         — end the session\n"
+            "[dim]  [bold]/ingest <file> [file2 ...][/bold]  — parse, embed, and store one or more documents\n"
+            "  [bold]/quit[/bold] or [bold]/exit[/bold]              — end the session\n"
             "  Any other input is treated as a question to the RAG agent[/dim]",
             border_style="cyan",
             padding=(1, 2),
@@ -286,11 +292,17 @@ async def main() -> None:
 
         parts = raw.split(maxsplit=1)
         if parts[0].lower() == "/ingest":
-            file_path_str = parts[1].strip() if len(parts) > 1 else ""
-            if not file_path_str:
-                console.print("[bold red]Usage:[/bold red] /ingest <file_path>")
+            raw_args = parts[1].strip() if len(parts) > 1 else ""
+            if not raw_args:
+                console.print("[bold red]Usage:[/bold red] /ingest <file> [file2 ...]")
             else:
-                _ingest(file_path_str, parser, chunker, embedder, store)
+                try:
+                    file_paths = shlex.split(raw_args)
+                except ValueError as exc:
+                    console.print(f"[bold red]Invalid path syntax:[/bold red] {exc}")
+                    file_paths = []
+                if file_paths:
+                    _ingest(file_paths, parser, chunker, embedder, store)
         else:
             try:
                 await _query(raw, graph, thread_config)
