@@ -158,7 +158,11 @@ class TestCrossEncoderReranker:
         """Helper: create a CrossEncoderReranker via config injection."""
         from advanced_rag.retrieval.reranker import CrossEncoderReranker
 
-        cfg = _make_config(CROSS_ENCODER_MODEL=model_name) if model_name else _make_config()
+        cfg = (
+            _make_config(CROSS_ENCODER_MODEL=model_name)
+            if model_name
+            else _make_config()
+        )
         return CrossEncoderReranker(cfg)
 
     def test_cross_encoder_not_loaded_on_init(self) -> None:
@@ -564,7 +568,9 @@ class TestRagSearcher:
         """advanced mode applies the L3 cross-encoder reranker."""
         with patch("advanced_rag.retrieval.search.litellm"):
             mock_vs, mock_embedder, mock_reranker, config = self._make_deps()
-            searcher = self._make_searcher(mock_vs, mock_embedder, mock_reranker, config)
+            searcher = self._make_searcher(
+                mock_vs, mock_embedder, mock_reranker, config
+            )
             await searcher.search("q", mode="advanced")
 
         mock_reranker.rerank.assert_called_once()
@@ -590,7 +596,9 @@ class TestRagSearcher:
     async def test_advanced_mode_uses_config_l3_limit_by_default(self) -> None:
         with patch("advanced_rag.retrieval.search.litellm"):
             mock_vs, mock_embedder, mock_reranker, config = self._make_deps(l3_limit=3)
-            searcher = self._make_searcher(mock_vs, mock_embedder, mock_reranker, config)
+            searcher = self._make_searcher(
+                mock_vs, mock_embedder, mock_reranker, config
+            )
             await searcher.search("q", mode="advanced")
 
         # final_k is passed as the 3rd positional arg via asyncio.to_thread
@@ -599,7 +607,9 @@ class TestRagSearcher:
     async def test_advanced_mode_uses_provided_top_k_over_config(self) -> None:
         with patch("advanced_rag.retrieval.search.litellm"):
             mock_vs, mock_embedder, mock_reranker, config = self._make_deps(l3_limit=3)
-            searcher = self._make_searcher(mock_vs, mock_embedder, mock_reranker, config)
+            searcher = self._make_searcher(
+                mock_vs, mock_embedder, mock_reranker, config
+            )
             await searcher.search("q", mode="advanced", top_k=7)
 
         # final_k is passed as the 3rd positional arg via asyncio.to_thread
@@ -608,7 +618,9 @@ class TestRagSearcher:
     async def test_advanced_mode_passes_query_to_reranker(self) -> None:
         with patch("advanced_rag.retrieval.search.litellm"):
             mock_vs, mock_embedder, mock_reranker, config = self._make_deps()
-            searcher = self._make_searcher(mock_vs, mock_embedder, mock_reranker, config)
+            searcher = self._make_searcher(
+                mock_vs, mock_embedder, mock_reranker, config
+            )
             await searcher.search("the real question", mode="advanced")
 
         rerank_args = mock_reranker.rerank.call_args.args
@@ -638,7 +650,9 @@ class TestRagSearcher:
         """simple mode skips HyDE, so litellm is never called."""
         with patch("advanced_rag.retrieval.search.litellm") as mock_litellm:
             mock_vs, mock_embedder, mock_reranker, config = self._make_deps()
-            searcher = self._make_searcher(mock_vs, mock_embedder, mock_reranker, config)
+            searcher = self._make_searcher(
+                mock_vs, mock_embedder, mock_reranker, config
+            )
             await searcher.search("q", mode="simple")
 
         mock_litellm.completion.assert_not_called()
@@ -691,8 +705,12 @@ class TestRagSearcherCustomMode:
         """USE_HYDE=True causes HyDE expansion (litellm call) before embedding."""
         with patch("advanced_rag.retrieval.search.litellm") as mock_litellm:
             mock_litellm.completion.return_value = _mock_litellm_response("hypo doc")
-            mock_vs, mock_embedder, mock_reranker, config = self._make_deps(use_hyde=True)
-            searcher = self._make_searcher(mock_vs, mock_embedder, mock_reranker, config)
+            mock_vs, mock_embedder, mock_reranker, config = self._make_deps(
+                use_hyde=True
+            )
+            searcher = self._make_searcher(
+                mock_vs, mock_embedder, mock_reranker, config
+            )
             await searcher.search("q", mode="custom")
 
         mock_litellm.completion.assert_called_once()
@@ -700,15 +718,21 @@ class TestRagSearcherCustomMode:
     async def test_custom_mode_without_use_hyde_skips_litellm(self) -> None:
         """USE_HYDE=False bypasses HyDE; litellm is never called."""
         with patch("advanced_rag.retrieval.search.litellm") as mock_litellm:
-            mock_vs, mock_embedder, mock_reranker, config = self._make_deps(use_hyde=False)
-            searcher = self._make_searcher(mock_vs, mock_embedder, mock_reranker, config)
+            mock_vs, mock_embedder, mock_reranker, config = self._make_deps(
+                use_hyde=False
+            )
+            searcher = self._make_searcher(
+                mock_vs, mock_embedder, mock_reranker, config
+            )
             await searcher.search("q", mode="custom")
 
         mock_litellm.completion.assert_not_called()
 
     async def test_custom_mode_with_use_reranker_calls_reranker(self) -> None:
         """USE_RERANKER=True applies the L3 cross-encoder pass."""
-        mock_vs, mock_embedder, mock_reranker, config = self._make_deps(use_reranker=True)
+        mock_vs, mock_embedder, mock_reranker, config = self._make_deps(
+            use_reranker=True
+        )
         searcher = self._make_searcher(mock_vs, mock_embedder, mock_reranker, config)
         await searcher.search("q", mode="custom")
 
@@ -716,7 +740,9 @@ class TestRagSearcherCustomMode:
 
     async def test_custom_mode_without_use_reranker_skips_reranker(self) -> None:
         """USE_RERANKER=False returns RRF results without L3 reranking."""
-        mock_vs, mock_embedder, mock_reranker, config = self._make_deps(use_reranker=False)
+        mock_vs, mock_embedder, mock_reranker, config = self._make_deps(
+            use_reranker=False
+        )
         searcher = self._make_searcher(mock_vs, mock_embedder, mock_reranker, config)
         await searcher.search("q", mode="custom")
 
@@ -732,7 +758,9 @@ class TestRagSearcherCustomMode:
 
     async def test_custom_mode_without_use_sparse_skips_sparse_search(self) -> None:
         """USE_SPARSE=False runs only the dense L1 leg."""
-        mock_vs, mock_embedder, mock_reranker, config = self._make_deps(use_sparse=False)
+        mock_vs, mock_embedder, mock_reranker, config = self._make_deps(
+            use_sparse=False
+        )
         searcher = self._make_searcher(mock_vs, mock_embedder, mock_reranker, config)
         await searcher.search("q", mode="custom")
 
@@ -748,14 +776,18 @@ class TestRagSearcherCustomMode:
         assert isinstance(results, list)
         assert all(isinstance(r, SearchResult) for r in results)
 
-    async def test_custom_mode_all_flags_enabled_mirrors_advanced_structure(self) -> None:
+    async def test_custom_mode_all_flags_enabled_mirrors_advanced_structure(
+        self,
+    ) -> None:
         """USE_HYDE + USE_SPARSE + USE_RERANKER → equivalent to advanced pipeline."""
         with patch("advanced_rag.retrieval.search.litellm") as mock_litellm:
             mock_litellm.completion.return_value = _mock_litellm_response("hypo doc")
             mock_vs, mock_embedder, mock_reranker, config = self._make_deps(
                 use_hyde=True, use_reranker=True, use_sparse=True
             )
-            searcher = self._make_searcher(mock_vs, mock_embedder, mock_reranker, config)
+            searcher = self._make_searcher(
+                mock_vs, mock_embedder, mock_reranker, config
+            )
             await searcher.search("q", mode="custom")
 
         mock_litellm.completion.assert_called_once()
@@ -768,7 +800,9 @@ class TestRagSearcherCustomMode:
             mock_vs, mock_embedder, mock_reranker, config = self._make_deps(
                 use_hyde=False, use_reranker=False, use_sparse=False
             )
-            searcher = self._make_searcher(mock_vs, mock_embedder, mock_reranker, config)
+            searcher = self._make_searcher(
+                mock_vs, mock_embedder, mock_reranker, config
+            )
             await searcher.search("q", mode="custom")
 
         mock_litellm.completion.assert_not_called()

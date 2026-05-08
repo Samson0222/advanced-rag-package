@@ -222,3 +222,12 @@ __marimo__/
 # Claude Code
 .claude_code/
 CLAUDE.md
+
+# Qdrant
+qdrant_data/
+
+# Settings files
+settings.json
+
+# Documents
+docs

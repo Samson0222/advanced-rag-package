@@ -71,7 +71,9 @@ class TestMakeRetrieveNode:
         node = make_retrieve_node(mock_searcher)
         await node(_make_agent_state(question="my exact question"))
 
-        mock_searcher.search.assert_called_once_with("my exact question", mode="advanced")
+        mock_searcher.search.assert_called_once_with(
+            "my exact question", mode="advanced"
+        )
 
     async def test_retrieve_node_returns_documents_key(self) -> None:
         from advanced_rag.graph.nodes import make_retrieve_node
@@ -89,7 +91,9 @@ class TestMakeRetrieveNode:
         from langchain_core.documents import Document
 
         mock_searcher = Mock()
-        mock_searcher.search = AsyncMock(return_value=[_make_search_result(content="hello world")])
+        mock_searcher.search = AsyncMock(
+            return_value=[_make_search_result(content="hello world")]
+        )
 
         node = make_retrieve_node(mock_searcher)
         update = await node(_make_agent_state())
@@ -97,7 +101,9 @@ class TestMakeRetrieveNode:
         assert len(update["documents"]) == 1
         assert isinstance(update["documents"][0], Document)
 
-    async def test_retrieve_node_document_page_content_matches_result_content(self) -> None:
+    async def test_retrieve_node_document_page_content_matches_result_content(
+        self,
+    ) -> None:
         from advanced_rag.graph.nodes import make_retrieve_node
 
         mock_searcher = Mock()
@@ -532,21 +538,27 @@ class TestRouteAfterGrading:
         """retries=1 still allows web search; retries=2 forces generate."""
         route = self._make_route()
 
-        assert route(_make_agent_state(web_fallback=True, retries=1)) == "web_search_node"
+        assert (
+            route(_make_agent_state(web_fallback=True, retries=1)) == "web_search_node"
+        )
         assert route(_make_agent_state(web_fallback=True, retries=2)) == "generate_node"
 
     def test_custom_max_retries_from_config_is_respected(self) -> None:
         """MAX_RETRIES=1 forces generate after a single retry."""
         route = self._make_route(MAX_RETRIES=1)
 
-        assert route(_make_agent_state(web_fallback=True, retries=0)) == "web_search_node"
+        assert (
+            route(_make_agent_state(web_fallback=True, retries=0)) == "web_search_node"
+        )
         assert route(_make_agent_state(web_fallback=True, retries=1)) == "generate_node"
 
     def test_high_max_retries_allows_multiple_web_search_cycles(self) -> None:
         """MAX_RETRIES=5 still allows routing to web_search at retries=4."""
         route = self._make_route(MAX_RETRIES=5)
 
-        assert route(_make_agent_state(web_fallback=True, retries=4)) == "web_search_node"
+        assert (
+            route(_make_agent_state(web_fallback=True, retries=4)) == "web_search_node"
+        )
         assert route(_make_agent_state(web_fallback=True, retries=5)) == "generate_node"
 
 
@@ -675,9 +687,9 @@ class TestBuildRagGraph:
         # web_search appends to [] → documents=[web_doc]
         # Pass 2: grade [web_doc] → "yes" → generate
         responses = [
-            _mock_litellm_response("no"),                    # pass-1: irrelevant_doc
-            _mock_litellm_response("yes"),                   # pass-2: web_doc
-            _mock_litellm_response("Web-sourced answer."),   # generate
+            _mock_litellm_response("no"),  # pass-1: irrelevant_doc
+            _mock_litellm_response("yes"),  # pass-2: web_doc
+            _mock_litellm_response("Web-sourced answer."),  # generate
         ]
         call_idx = [0]
 
@@ -743,8 +755,8 @@ class TestBuildRagGraph:
         # web_search appends to [] → documents=[web_doc]
         # Pass 2: grade [web_doc] → "no" → documents=[], retries=2 → forced generate
         responses = [
-            _mock_litellm_response("no"),   # pass-1: irrelevant_doc
-            _mock_litellm_response("no"),   # pass-2: web_doc also irrelevant
+            _mock_litellm_response("no"),  # pass-1: irrelevant_doc
+            _mock_litellm_response("no"),  # pass-2: web_doc also irrelevant
             _mock_litellm_response("Forced answer with no good context."),
         ]
         call_idx = [0]

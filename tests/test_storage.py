@@ -459,15 +459,14 @@ class TestQdrantVectorStore:
         """upsert() calls the sparse model's embed method with chunk content texts."""
         with patch("advanced_rag.retrieval.vector_store.QdrantClient") as mock_cls:
             self._make_store_with_mock(mock_cls, collection_exists=True)
-            from advanced_rag.retrieval.vector_store import SparseTextEmbedding
 
             with patch(
                 "advanced_rag.retrieval.vector_store.SparseTextEmbedding"
             ) as mock_sparse_cls:
                 sparse_result = _make_sparse_result_mock()
                 mock_model = Mock()
-                mock_model.embed.side_effect = lambda texts: [sparse_result] * len(
-                    texts
+                mock_model.embed.side_effect = lambda texts: (
+                    [sparse_result] * len(texts)
                 )
                 mock_sparse_cls.return_value = mock_model
 

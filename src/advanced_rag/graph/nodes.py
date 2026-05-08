@@ -85,7 +85,11 @@ def make_grade_documents_node(
         current_retries = state.get("retries", 0)
 
         if not documents:
-            return {"documents": [], "web_fallback": True, "retries": current_retries + 1}
+            return {
+                "documents": [],
+                "web_fallback": True,
+                "retries": current_retries + 1,
+            }
 
         filtered: list[Document] = []
         for doc in documents:
@@ -102,7 +106,11 @@ def make_grade_documents_node(
                 filtered.append(doc)
 
         web_fallback = len(filtered) == 0
-        return {"documents": filtered, "web_fallback": web_fallback, "retries": current_retries + 1}
+        return {
+            "documents": filtered,
+            "web_fallback": web_fallback,
+            "retries": current_retries + 1,
+        }
 
     return grade_documents_node
 

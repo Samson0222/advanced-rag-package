@@ -22,7 +22,13 @@ def _is_rate_limit_error(exc: BaseException) -> bool:
     message = str(exc).lower()
     return any(
         tag in message
-        for tag in ("rate limit", "429", "too many requests", "503", "service unavailable")
+        for tag in (
+            "rate limit",
+            "429",
+            "too many requests",
+            "503",
+            "service unavailable",
+        )
     )
 
 

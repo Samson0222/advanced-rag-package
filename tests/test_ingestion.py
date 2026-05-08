@@ -104,9 +104,7 @@ class TestDocumentParser:
             with pytest.raises(ParserError):
                 parser.parse(str(test_file))
 
-    def test_parse_empty_text_content_raises_parser_error(
-        self, tmp_path: Path
-    ) -> None:
+    def test_parse_empty_text_content_raises_parser_error(self, tmp_path: Path) -> None:
         """parse() raises ParserError when MarkItDown returns empty or whitespace-only text."""
         test_file = tmp_path / "empty.pdf"
         test_file.write_bytes(b"fake content")

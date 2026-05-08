@@ -10,8 +10,6 @@ from fastembed import SparseTextEmbedding
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
-    NamedSparseVector,
-    NamedVector,
     PointIdsList,
     PointStruct,
     SparseIndexParams,
@@ -211,9 +209,10 @@ class QdrantVectorStore(BaseVectorStore):
             VectorDatabaseError: If the Qdrant search operation fails.
         """
         try:
-            scored_points = self._client.search(
+            response = self._client.query_points(
                 collection_name=self._collection,
-                query_vector=NamedVector(name="dense", vector=query_vector),
+                query=query_vector,
+                using="dense",
                 limit=limit,
             )
             return [
@@ -225,7 +224,7 @@ class QdrantVectorStore(BaseVectorStore):
                     ),
                     score=p.score,
                 )
-                for p in scored_points
+                for p in response.points
             ]
         except Exception as exc:
             raise VectorDatabaseError(f"Search failed: {exc}") from exc
@@ -249,15 +248,13 @@ class QdrantVectorStore(BaseVectorStore):
         try:
             sparse_embeddings = list(self._sparse_model.embed([query]))
             sparse_emb = sparse_embeddings[0]
-            scored_points = self._client.search(
+            response = self._client.query_points(
                 collection_name=self._collection,
-                query_vector=NamedSparseVector(
-                    name="sparse",
-                    vector=SparseVector(
-                        indices=sparse_emb.indices.tolist(),
-                        values=sparse_emb.values.tolist(),
-                    ),
+                query=SparseVector(
+                    indices=sparse_emb.indices.tolist(),
+                    values=sparse_emb.values.tolist(),
                 ),
+                using="sparse",
                 limit=limit,
             )
             return [
@@ -269,7 +266,7 @@ class QdrantVectorStore(BaseVectorStore):
                     ),
                     score=p.score,
                 )
-                for p in scored_points
+                for p in response.points
             ]
         except Exception as exc:
             raise VectorDatabaseError(f"Sparse search failed: {exc}") from exc

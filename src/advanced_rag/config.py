@@ -49,7 +49,8 @@ class RagConfig(BaseSettings):
     TAVILY_API_KEY: str | None = None
 
     # Vector store
-    VECTOR_DIMENSION: int = 1536
+    VECTOR_DIMENSION: int = 3072
+    # VECTOR_DIMENSION: int = 1536
 
     # Retrieval limits
     L1_RETRIEVAL_LIMIT: int = 100

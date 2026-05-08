@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from pathlib import Path
 from typing import Literal
+
+# pdfminer.six emits a verbose WARNING per malformed font descriptor; suppress it
+logging.getLogger("pdfminer").setLevel(logging.ERROR)
 
 from rich.console import Console
 from rich.markdown import Markdown
@@ -246,14 +250,18 @@ async def main() -> None:
             console.print("[dim]Goodbye.[/dim]")
             break
 
-        if raw.lower().startswith("/ingest "):
-            file_path_str = raw[len("/ingest "):].strip()
+        parts = raw.split(maxsplit=1)
+        if parts[0].lower() == "/ingest":
+            file_path_str = parts[1].strip() if len(parts) > 1 else ""
             if not file_path_str:
                 console.print("[bold red]Usage:[/bold red] /ingest <file_path>")
             else:
                 _ingest(file_path_str, parser, chunker, embedder, store)
         else:
-            await _query(raw, graph, thread_config)
+            try:
+                await _query(raw, graph, thread_config)
+            except KeyboardInterrupt:
+                console.print("\n[yellow]Query interrupted.[/yellow]")
 
 
 if __name__ == "__main__":
