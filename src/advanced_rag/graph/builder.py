@@ -7,7 +7,7 @@ from langgraph.graph import END, START, StateGraph
 
 from advanced_rag.config import RagConfig
 from advanced_rag.core.state import AgentState
-from advanced_rag.graph.edges import make_route_after_grading
+from advanced_rag.graph.edges import make_route_after_grading, make_route_after_retrieve
 from advanced_rag.graph.nodes import (
     make_generate_node,
     make_grade_documents_node,
@@ -25,26 +25,32 @@ def build_rag_graph(
 ):
     """Compile the CRAG LangGraph application with MemorySaver checkpointing.
 
-    Graph topology (cyclic CRAG loop)::
+    Graph topology::
 
         START
           │
           ▼
         retrieve_node
           │
-          ▼
+          ├─[simple mode]────────────────────────────────────────► generate_node
+          │                                                               │
+          ├─[advanced / custom+USE_CRAG=True]                            END
+          │    │
+          ▼    ▼
         grade_documents_node ◄──────────────────────┐
           │                                          │
-          ├─[web_fallback=True, retries<2]──► web_search_node
+          ├─[web_fallback=True, retries<MAX]──► web_search_node
           │
-          └─[web_fallback=False OR retries≥2]──► generate_node
-                                                       │
-                                                      END
+          └─[web_fallback=False OR retries≥MAX]──► generate_node
+                                                         │
+                                                        END
 
+    In ``simple`` mode (or ``custom`` with ``USE_CRAG=False``) the graph
+    bypasses grading entirely — retrieve goes straight to generate.
+    In ``advanced`` or ``custom+USE_CRAG=True`` the full CRAG loop runs.
     After ``web_search_node`` the graph loops back to ``grade_documents_node``
     so the freshly fetched web results are re-graded.  The ``retries`` counter
-    prevents infinite cycles: once it reaches ``_MAX_RETRIES`` the router
-    forces ``generate_node`` regardless of grading outcome.
+    prevents infinite cycles.
 
     Args:
         searcher: The retrieval pipeline bound to ``retrieve_node``.
@@ -79,7 +85,14 @@ def build_rag_graph(
     workflow.add_node("generate_node", generate)
 
     workflow.add_edge(START, "retrieve_node")
-    workflow.add_edge("retrieve_node", "grade_documents_node")
+    workflow.add_conditional_edges(
+        "retrieve_node",
+        make_route_after_retrieve(config),
+        {
+            "grade_documents_node": "grade_documents_node",
+            "generate_node": "generate_node",
+        },
+    )
     workflow.add_conditional_edges(
         "grade_documents_node",
         make_route_after_grading(config),

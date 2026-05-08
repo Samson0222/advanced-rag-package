@@ -4,8 +4,43 @@ from __future__ import annotations
 
 from typing import Callable
 
+from langchain_core.runnables import RunnableConfig
+
 from advanced_rag.config import RagConfig
 from advanced_rag.core.state import AgentState
+
+
+def make_route_after_retrieve(
+    rag_config: RagConfig,
+) -> Callable[[AgentState, RunnableConfig], str]:
+    """Create a routing function that decides whether to enter the CRAG loop.
+
+    Routing rules by mode:
+    - ``simple``   → skip grading entirely, go straight to ``generate_node``
+    - ``advanced`` → always enter ``grade_documents_node``
+    - ``custom``   → enter ``grade_documents_node`` only when ``USE_CRAG=True``
+
+    Args:
+        rag_config: Application configuration supplying ``USE_CRAG``.
+
+    Returns:
+        A routing callable suitable for use as a LangGraph conditional edge
+        after ``retrieve_node``.
+    """
+    use_crag = rag_config.USE_CRAG
+
+    def route_after_retrieve(state: AgentState, runnable_config: RunnableConfig) -> str:
+        configurable = runnable_config.get("configurable") or {}
+        mode = configurable.get("search_mode", "advanced")
+
+        if mode == "simple":
+            return "generate_node"
+        if mode == "advanced":
+            return "grade_documents_node"
+        # custom mode
+        return "grade_documents_node" if use_crag else "generate_node"
+
+    return route_after_retrieve
 
 
 def make_route_after_grading(config: RagConfig) -> Callable[[AgentState], str]:

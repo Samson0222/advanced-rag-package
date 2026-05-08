@@ -13,46 +13,47 @@ logger = logging.getLogger(__name__)
 
 
 def compute_rrf(
-    dense_ranks: list[SearchResult],
-    sparse_ranks: list[SearchResult],
+    *ranked_lists: list[SearchResult],
     k: int = 60,
 ) -> list[SearchResult]:
-    """Merge two ranked result lists using Reciprocal Rank Fusion (RRF).
+    """Merge N ranked result lists using Reciprocal Rank Fusion (RRF).
 
-    Each result's RRF score is the sum of 1/(k + rank) across every list in
-    which it appears (1-indexed).  Results are returned sorted by descending
+    Each result's RRF score is the sum of ``1 / (k + rank)`` across every list
+    in which it appears (1-indexed).  Results are returned sorted by descending
     total score, and each result's ``.score`` attribute is overwritten with the
     computed RRF value so downstream nodes see the merged confidence level.
 
+    Accepts any number of ranked lists, making it suitable for both the standard
+    two-list case (dense + sparse) and multi-query expansion scenarios where
+    each query variant contributes its own ranked list.
+
     Args:
-        dense_ranks: Results from a dense (embedding) search, best first.
-        sparse_ranks: Results from a sparse (BM25/keyword) search, best first.
+        *ranked_lists: One or more ranked :class:`~advanced_rag.retrieval.vector_store.SearchResult`
+            lists, each ordered best-first (e.g. dense results, sparse results,
+            or per-variant retrieval results in MQE mode).
         k: Smoothing constant that reduces the impact of top-ranked documents.
             Standard default is 60.
 
     Returns:
         De-duplicated list of :class:`~advanced_rag.retrieval.vector_store.SearchResult`
         sorted by descending RRF score, with ``.score`` set to the RRF value.
+        Returns an empty list when no input lists are provided.
     """
     scores: dict[str, float] = {}
     result_map: dict[str, SearchResult] = {}
 
-    for rank, result in enumerate(dense_ranks, start=1):
-        cid = result.metadata.chunk_id
-        scores[cid] = scores.get(cid, 0.0) + 1.0 / (k + rank)
-        result_map[cid] = result
-
-    for rank, result in enumerate(sparse_ranks, start=1):
-        cid = result.metadata.chunk_id
-        scores[cid] = scores.get(cid, 0.0) + 1.0 / (k + rank)
-        result_map[cid] = result
+    for ranked in ranked_lists:
+        for rank, result in enumerate(ranked, start=1):
+            cid = result.metadata.chunk_id
+            scores[cid] = scores.get(cid, 0.0) + 1.0 / (k + rank)
+            result_map[cid] = result
 
     sorted_ids = sorted(scores, key=lambda cid: scores[cid], reverse=True)
 
     merged: list[SearchResult] = []
     for cid in sorted_ids:
         result = result_map[cid]
-        result.score = scores[cid]  # overwrite with RRF score for downstream consumers
+        result.score = scores[cid]
         merged.append(result)
     return merged
 

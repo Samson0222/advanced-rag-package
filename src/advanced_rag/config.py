@@ -26,8 +26,10 @@ class RagConfig(BaseSettings):
         L1_RETRIEVAL_LIMIT: Maximum number of candidate chunks returned by the L1 hybrid search pass.
         L3_FINAL_CONTEXT_LIMIT: Maximum number of chunks passed to the generation node after L3 reranking.
         USE_HYDE: Enable HyDE query expansion in custom search mode.
+        USE_MQE: Enable Multi-Query Expansion in custom search mode; generates N query variants and merges results via RRF.
         USE_RERANKER: Enable L3 cross-encoder reranking in custom search mode.
         USE_SPARSE: Enable sparse (BM25) retrieval leg in custom search mode.
+        USE_CRAG: Enable the CRAG grading loop (relevance grading + web fallback) in custom search mode.
         MAX_RETRIES: Maximum CRAG retry cycles before forcing generation.
         CROSS_ENCODER_MODEL: HuggingFace model identifier for the cross-encoder reranker.
     """
@@ -58,8 +60,10 @@ class RagConfig(BaseSettings):
 
     # Pipeline toggles (used by "custom" search mode)
     USE_HYDE: bool = False
+    USE_MQE: bool = False
     USE_RERANKER: bool = False
     USE_SPARSE: bool = True
+    USE_CRAG: bool = True
 
     # Graph / model constants
     MAX_RETRIES: int = 2

@@ -208,6 +208,41 @@ class RagSearcher:
         # L3 — cross-encoder reranking offloaded to a thread (CPU-bound, blocks event loop)
         return await asyncio.to_thread(self._reranker.rerank, query, merged, final_k)
 
+    async def _retrieve_for_query(
+        self,
+        query: str,
+        limit: int,
+    ) -> list[list[SearchResult]]:
+        """Run L1 retrieval for a single query and return its ranked lists.
+
+        Applies HyDE expansion for the dense leg when ``USE_HYDE`` is set.
+        Returns a list containing the dense list and, when ``USE_SPARSE`` is
+        set, the sparse list — ready to be flattened into an N-way RRF merge.
+
+        Args:
+            query: A query string (original or MQE variant).
+            limit: Maximum number of L1 candidates per retrieval call.
+
+        Returns:
+            A list of one or two ranked :class:`~advanced_rag.retrieval.vector_store.SearchResult`
+            lists: ``[dense]`` or ``[dense, sparse]``.
+        """
+        if self._config.USE_HYDE:
+            hyde_doc = await asyncio.to_thread(expand_query_hyde, query, self._config)
+            query_embedding = self._embedder.embed([hyde_doc])[0]
+        else:
+            query_embedding = self._embedder.embed([query])[0]
+
+        if self._config.USE_SPARSE:
+            dense, sparse = await asyncio.gather(
+                asyncio.to_thread(self._vector_store.search, query_embedding, limit),
+                asyncio.to_thread(self._vector_store.sparse_search, query, limit),
+            )
+            return [dense, sparse]
+
+        dense = await asyncio.to_thread(self._vector_store.search, query_embedding, limit)
+        return [dense]
+
     async def _search_custom(
         self,
         query: str,
@@ -216,8 +251,13 @@ class RagSearcher:
     ) -> list[SearchResult]:
         """Execute the config-driven custom pipeline.
 
-        Reads ``USE_HYDE``, ``USE_SPARSE``, and ``USE_RERANKER`` from the
-        injected config to dynamically enable or disable each stage.
+        Reads ``USE_MQE``, ``USE_HYDE``, ``USE_SPARSE``, and ``USE_RERANKER``
+        from the injected config to dynamically enable or disable each stage.
+
+        When ``USE_MQE`` is enabled, N query variants are generated and their
+        retrieval results are merged together via an N-way RRF pass, running
+        all variant retrievals concurrently.  ``USE_HYDE`` is applied
+        independently to each variant's dense embedding.
 
         Args:
             query: The raw user query string.
@@ -227,27 +267,24 @@ class RagSearcher:
         Returns:
             Ordered list of :class:`~advanced_rag.retrieval.vector_store.SearchResult`.
         """
-        # Stage 1: determine embedding source
-        if self._config.USE_HYDE:
-            hyde_doc = await asyncio.to_thread(expand_query_hyde, query, self._config)
-            query_embedding = self._embedder.embed([hyde_doc])[0]
+        # Stage 1: query expansion — MQE generates N variants; otherwise use original
+        if self._config.USE_MQE:
+            queries = await asyncio.to_thread(expand_query_mqe, query, self._config)
         else:
-            query_embedding = self._embedder.embed([query])[0]
+            queries = [query]
 
-        # Stage 2: L1 retrieval — optionally include sparse leg
-        if self._config.USE_SPARSE:
-            dense_results, sparse_results = await asyncio.gather(
-                asyncio.to_thread(self._vector_store.search, query_embedding, limit),
-                asyncio.to_thread(self._vector_store.sparse_search, query, limit),
-            )
-        else:
-            dense_results = await asyncio.to_thread(
-                self._vector_store.search, query_embedding, limit
-            )
-            sparse_results = []
+        # Stage 2: concurrent L1 retrieval for all queries
+        per_query = await asyncio.gather(
+            *[self._retrieve_for_query(q, limit) for q in queries]
+        )
 
-        # Stage 3: L2 RRF merge
-        merged = compute_rrf(dense_results, sparse_results)
+        # Flatten: [[dense_q1, sparse_q1], [dense_q2, sparse_q2], ...] → flat list
+        ranked_lists: list[list[SearchResult]] = [
+            lst for query_lists in per_query for lst in query_lists
+        ]
+
+        # Stage 3: N-way L2 RRF merge
+        merged = compute_rrf(*ranked_lists)
 
         # Stage 4: optionally apply L3 cross-encoder reranking
         if self._config.USE_RERANKER:
