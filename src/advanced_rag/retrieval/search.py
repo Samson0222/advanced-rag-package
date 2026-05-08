@@ -192,48 +192,59 @@ class RagSearcher:
             return await self._search_custom(query, final_k, limit)
 
         # advanced mode -------------------------------------------------------
-        # HyDE — generate a hypothetical document to improve dense-search recall
-        hyde_doc = await asyncio.to_thread(expand_query_hyde, query, self._config)
-        hyde_embedding = self._embedder.embed([hyde_doc])[0]
+        # MQE — generate query variants to broaden recall surface
+        queries = await asyncio.to_thread(expand_query_mqe, query, self._config)
 
-        # L1 — dense search uses HyDE embedding; sparse search uses original query
-        dense_results, sparse_results = await asyncio.gather(
-            asyncio.to_thread(self._vector_store.search, hyde_embedding, limit),
-            asyncio.to_thread(self._vector_store.sparse_search, query, limit),
+        # L1 — HyDE + dense + sparse for every variant, all concurrently
+        per_query = await asyncio.gather(
+            *[
+                self._retrieve_for_query(q, limit, force_hyde=True, force_sparse=True)
+                for q in queries
+            ]
         )
 
-        # L2 — RRF merge
-        merged = compute_rrf(dense_results, sparse_results)
+        # L2 — N-way RRF merge across all variant result lists
+        ranked_lists = [lst for query_lists in per_query for lst in query_lists]
+        merged = compute_rrf(*ranked_lists)
 
-        # L3 — cross-encoder reranking offloaded to a thread (CPU-bound, blocks event loop)
+        # L3 — cross-encoder reranking offloaded to a thread (CPU-bound)
         return await asyncio.to_thread(self._reranker.rerank, query, merged, final_k)
 
     async def _retrieve_for_query(
         self,
         query: str,
         limit: int,
+        *,
+        force_hyde: bool | None = None,
+        force_sparse: bool | None = None,
     ) -> list[list[SearchResult]]:
         """Run L1 retrieval for a single query and return its ranked lists.
 
-        Applies HyDE expansion for the dense leg when ``USE_HYDE`` is set.
-        Returns a list containing the dense list and, when ``USE_SPARSE`` is
-        set, the sparse list — ready to be flattened into an N-way RRF merge.
+        ``force_hyde`` and ``force_sparse`` let callers override the config
+        flags — useful when ``advanced`` mode needs to lock both on regardless
+        of what ``USE_HYDE`` / ``USE_SPARSE`` are set to in custom mode.
+        Passing ``None`` (the default) falls back to the config value.
 
         Args:
             query: A query string (original or MQE variant).
             limit: Maximum number of L1 candidates per retrieval call.
+            force_hyde: Override for HyDE; ``None`` reads ``USE_HYDE`` from config.
+            force_sparse: Override for sparse leg; ``None`` reads ``USE_SPARSE`` from config.
 
         Returns:
             A list of one or two ranked :class:`~advanced_rag.retrieval.vector_store.SearchResult`
             lists: ``[dense]`` or ``[dense, sparse]``.
         """
-        if self._config.USE_HYDE:
+        use_hyde = force_hyde if force_hyde is not None else self._config.USE_HYDE
+        use_sparse = force_sparse if force_sparse is not None else self._config.USE_SPARSE
+
+        if use_hyde:
             hyde_doc = await asyncio.to_thread(expand_query_hyde, query, self._config)
             query_embedding = self._embedder.embed([hyde_doc])[0]
         else:
             query_embedding = self._embedder.embed([query])[0]
 
-        if self._config.USE_SPARSE:
+        if use_sparse:
             dense, sparse = await asyncio.gather(
                 asyncio.to_thread(self._vector_store.search, query_embedding, limit),
                 asyncio.to_thread(self._vector_store.sparse_search, query, limit),
