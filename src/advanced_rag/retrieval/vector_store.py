@@ -29,6 +29,19 @@ class VectorDatabaseError(Exception):
 
 
 @dataclass
+class CollectionInfo:
+    """Summary of what is currently stored in a Qdrant collection.
+
+    Attributes:
+        total_chunks: Total number of points in the collection.
+        doc_counts: Mapping of doc_id to chunk count for each ingested document.
+    """
+
+    total_chunks: int
+    doc_counts: dict[str, int]
+
+
+@dataclass
 class SearchResult:
     """A single result from a vector similarity search.
 
@@ -130,6 +143,7 @@ class QdrantVectorStore(BaseVectorStore):
         try:
             self._client = QdrantClient(path=config.QDRANT_PATH)
             self._collection: str = config.QDRANT_COLLECTION
+            self._vector_dimension: int = config.VECTOR_DIMENSION
             self._sparse_model = SparseTextEmbedding(model_name=self.SPARSE_MODEL)
 
             if not self._client.collection_exists(self._collection):
@@ -137,7 +151,7 @@ class QdrantVectorStore(BaseVectorStore):
                     collection_name=self._collection,
                     vectors_config={
                         "dense": VectorParams(
-                            size=config.VECTOR_DIMENSION,
+                            size=self._vector_dimension,
                             distance=Distance.COSINE,
                         )
                     },
@@ -270,6 +284,69 @@ class QdrantVectorStore(BaseVectorStore):
             ]
         except Exception as exc:
             raise VectorDatabaseError(f"Sparse search failed: {exc}") from exc
+
+    def get_collection_info(self) -> CollectionInfo:
+        """Return a summary of what is currently stored in the collection.
+
+        Scrolls through all points to collect ``doc_id`` values and tallies
+        the chunk count per document.
+
+        Returns:
+            :class:`CollectionInfo` with ``total_chunks`` and ``doc_counts``.
+
+        Raises:
+            VectorDatabaseError: If the scroll operation fails.
+        """
+        try:
+            doc_counts: dict[str, int] = {}
+            offset = None
+            while True:
+                records, next_offset = self._client.scroll(
+                    collection_name=self._collection,
+                    with_payload=["doc_id"],
+                    limit=1000,
+                    offset=offset,
+                )
+                for record in records:
+                    doc_id = (record.payload or {}).get("doc_id", "unknown")
+                    doc_counts[doc_id] = doc_counts.get(doc_id, 0) + 1
+                if next_offset is None:
+                    break
+                offset = next_offset
+            return CollectionInfo(
+                total_chunks=sum(doc_counts.values()),
+                doc_counts=doc_counts,
+            )
+        except Exception as exc:
+            raise VectorDatabaseError(f"Failed to read collection info: {exc}") from exc
+
+    def clear(self) -> None:
+        """Wipe the entire collection and recreate it with the same schema.
+
+        Useful when switching embedding models (dimension change) or starting
+        a fresh ingestion run. All previously stored chunks are permanently lost.
+
+        Raises:
+            VectorDatabaseError: If the delete or recreate operation fails.
+        """
+        try:
+            self._client.delete_collection(collection_name=self._collection)
+            self._client.create_collection(
+                collection_name=self._collection,
+                vectors_config={
+                    "dense": VectorParams(
+                        size=self._vector_dimension,
+                        distance=Distance.COSINE,
+                    )
+                },
+                sparse_vectors_config={
+                    "sparse": SparseVectorParams(
+                        index=SparseIndexParams(on_disk=False)
+                    )
+                },
+            )
+        except Exception as exc:
+            raise VectorDatabaseError(f"Failed to clear collection: {exc}") from exc
 
     def delete(self, chunk_ids: list[str]) -> None:
         """Remove points from the collection by chunk ID.

@@ -11,20 +11,20 @@ from typing import Literal
 # pdfminer.six emits a verbose WARNING per malformed font descriptor; suppress it
 logging.getLogger("pdfminer").setLevel(logging.ERROR)
 
-from rich.console import Console
-from rich.markdown import Markdown
-from rich.panel import Panel
-from rich.prompt import Prompt
-from rich.rule import Rule
+from rich.console import Console  # noqa: E402
+from rich.markdown import Markdown  # noqa: E402
+from rich.panel import Panel  # noqa: E402
+from rich.prompt import Prompt  # noqa: E402
+from rich.rule import Rule  # noqa: E402
 
-from advanced_rag.config import RagConfig
-from advanced_rag.graph.builder import build_rag_graph
-from advanced_rag.ingestion.chunker import MarkdownChunker
-from advanced_rag.ingestion.embedder import LiteLLMEmbedder
-from advanced_rag.ingestion.parser import DocumentParser, ParserError
-from advanced_rag.retrieval.reranker import CrossEncoderReranker
-from advanced_rag.retrieval.search import RagSearcher
-from advanced_rag.retrieval.vector_store import QdrantVectorStore
+from advanced_rag.config import RagConfig  # noqa: E402
+from advanced_rag.graph.builder import build_rag_graph  # noqa: E402
+from advanced_rag.ingestion.chunker import MarkdownChunker  # noqa: E402
+from advanced_rag.ingestion.embedder import LiteLLMEmbedder  # noqa: E402
+from advanced_rag.ingestion.parser import DocumentParser, ParserError  # noqa: E402
+from advanced_rag.retrieval.reranker import CrossEncoderReranker  # noqa: E402
+from advanced_rag.retrieval.search import RagSearcher  # noqa: E402
+from advanced_rag.retrieval.vector_store import QdrantVectorStore  # noqa: E402
 
 console = Console()
 
@@ -55,6 +55,9 @@ def _ingest(
 ) -> None:
     """Parse, chunk, embed, and upsert a document into the vector store.
 
+    If the collection already contains data the user is prompted to choose
+    between appending, replacing (wipe + re-ingest), or cancelling.
+
     Args:
         file_path_str: Raw path string from the user's /ingest command.
         parser: DocumentParser instance for Markdown conversion.
@@ -63,6 +66,37 @@ def _ingest(
         store: QdrantVectorStore to persist the chunk vectors.
     """
     path = Path(file_path_str.strip())
+
+    # ── Guard: warn if collection already has data ─────────────────────────
+    info = store.get_collection_info()
+    if info.total_chunks > 0:
+        n_docs = len(info.doc_counts)
+        console.print(
+            f"\n[yellow]Collection '[bold]{store._collection}[/bold]' already "
+            f"contains {info.total_chunks} chunk(s) from {n_docs} document(s):[/yellow]"
+        )
+        for doc_id, count in info.doc_counts.items():
+            console.print(f"  [dim]• {doc_id}  ({count} chunks)[/dim]")
+        console.print()
+        console.print("[dim]  [bold]a[/bold]  Append  — add new document alongside existing ones[/dim]")
+        console.print("[dim]  [bold]r[/bold]  Replace — wipe the collection and start fresh[/dim]")
+        console.print("[dim]  [bold]c[/bold]  Cancel  — abort this ingest[/dim]")
+        console.print(
+            "[dim italic]  Tip: to keep existing data safe, rename the "
+            f"'{store._collection}' folder in your Qdrant path before replacing.[/dim italic]"
+        )
+        console.print()
+        choice = Prompt.ask("Choice", choices=["a", "r", "c"], default="a")
+
+        if choice == "c":
+            console.print("[dim]Ingest cancelled.[/dim]")
+            return
+        if choice == "r":
+            with console.status(
+                "[bold blue]Wiping collection...[/bold blue]", spinner="dots"
+            ):
+                store.clear()
+            console.print("[green]✓[/green] Collection cleared — starting fresh\n")
     with console.status(
         f"[bold blue]Parsing {path.name}...[/bold blue]", spinner="dots"
     ):
