@@ -55,7 +55,7 @@ def make_retrieve_node(
             )
             for r in results
         ]
-        return {"documents": documents}
+        return {"documents": documents, "search_mode": mode}
 
     return retrieve_node
 

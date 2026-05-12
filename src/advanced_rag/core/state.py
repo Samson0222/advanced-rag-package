@@ -17,6 +17,9 @@ class AgentState(TypedDict):
             and the web_search_node should be invoked.
         generation: The final answer string produced by the generate_node.
         retries: Running count of CRAG retry iterations, used by edges to prevent infinite loops.
+        search_mode: The pipeline mode selected at session start ("simple", "advanced", "custom").
+            Written by retrieve_node from the LangGraph configurable dict so that conditional
+            edge routing functions can read it from state without needing RunnableConfig.
     """
 
     question: str
@@ -24,3 +27,4 @@ class AgentState(TypedDict):
     web_fallback: bool
     generation: str
     retries: int
+    search_mode: str

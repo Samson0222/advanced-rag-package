@@ -22,9 +22,15 @@ def _make_agent_state(**overrides) -> dict:
         "web_fallback": False,
         "generation": "",
         "retries": 0,
+        "search_mode": "advanced",
     }
     base.update(overrides)
     return base
+
+
+def _make_runnable_config(search_mode: str = "advanced") -> dict:
+    """Return a minimal LangGraph configurable dict for node tests."""
+    return {"configurable": {"search_mode": search_mode}}
 
 
 def _mock_litellm_response(content: str) -> Mock:
@@ -69,7 +75,7 @@ class TestMakeRetrieveNode:
         mock_searcher.search = AsyncMock(return_value=[])
 
         node = make_retrieve_node(mock_searcher)
-        await node(_make_agent_state(question="my exact question"))
+        await node(_make_agent_state(question="my exact question"), _make_runnable_config())
 
         mock_searcher.search.assert_called_once_with(
             "my exact question", mode="advanced"
@@ -82,7 +88,7 @@ class TestMakeRetrieveNode:
         mock_searcher.search = AsyncMock(return_value=[_make_search_result()])
 
         node = make_retrieve_node(mock_searcher)
-        update = await node(_make_agent_state())
+        update = await node(_make_agent_state(), _make_runnable_config())
 
         assert "documents" in update
 
@@ -96,7 +102,7 @@ class TestMakeRetrieveNode:
         )
 
         node = make_retrieve_node(mock_searcher)
-        update = await node(_make_agent_state())
+        update = await node(_make_agent_state(), _make_runnable_config())
 
         assert len(update["documents"]) == 1
         assert isinstance(update["documents"][0], Document)
@@ -112,7 +118,7 @@ class TestMakeRetrieveNode:
         )
 
         node = make_retrieve_node(mock_searcher)
-        update = await node(_make_agent_state())
+        update = await node(_make_agent_state(), _make_runnable_config())
 
         assert update["documents"][0].page_content == "unique content abc"
 
@@ -125,7 +131,7 @@ class TestMakeRetrieveNode:
         )
 
         node = make_retrieve_node(mock_searcher)
-        update = await node(_make_agent_state())
+        update = await node(_make_agent_state(), _make_runnable_config())
 
         assert "chunk_id" in update["documents"][0].metadata
         assert update["documents"][0].metadata["chunk_id"] == "chunk-abc"
@@ -137,7 +143,7 @@ class TestMakeRetrieveNode:
         mock_searcher.search = AsyncMock(return_value=[])
 
         node = make_retrieve_node(mock_searcher)
-        update = await node(_make_agent_state())
+        update = await node(_make_agent_state(), _make_runnable_config())
 
         assert update["documents"] == []
 
@@ -154,7 +160,7 @@ class TestMakeRetrieveNode:
         )
 
         node = make_retrieve_node(mock_searcher)
-        update = await node(_make_agent_state())
+        update = await node(_make_agent_state(), _make_runnable_config())
 
         assert len(update["documents"]) == 3
 

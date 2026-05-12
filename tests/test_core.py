@@ -268,8 +268,8 @@ class TestAgentState:
         assert state["generation"] == ""
         assert state["retries"] == 0
 
-    def test_agent_state_has_exactly_five_fields(self):
-        """AgentState defines exactly the five canonical fields from the blueprint."""
+    def test_agent_state_has_exactly_six_fields(self):
+        """AgentState defines the six canonical fields including search_mode."""
         from advanced_rag.core.state import AgentState
 
         expected_keys = {
@@ -278,6 +278,7 @@ class TestAgentState:
             "web_fallback",
             "generation",
             "retries",
+            "search_mode",
         }
         assert set(AgentState.__annotations__.keys()) == expected_keys
 

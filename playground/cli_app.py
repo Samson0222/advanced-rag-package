@@ -182,6 +182,7 @@ async def _query(question: str, graph, thread_config: dict) -> None:
     console.print(Rule(style="dim"))
 
     final_generation: str = ""
+    mode = (thread_config.get("configurable") or {}).get("search_mode", "advanced")
 
     initial_state = {
         "question": question,
@@ -189,6 +190,7 @@ async def _query(question: str, graph, thread_config: dict) -> None:
         "web_fallback": False,
         "generation": "",
         "retries": 0,
+        "search_mode": mode,
     }
 
     with console.status(
