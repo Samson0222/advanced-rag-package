@@ -5,11 +5,16 @@ from __future__ import annotations
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from pathlib import Path
 
 from fastembed import SparseTextEmbedding
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
+    FieldCondition,
+    Filter,
+    FilterSelector,
+    MatchValue,
     PointIdsList,
     PointStruct,
     SparseIndexParams,
@@ -102,6 +107,15 @@ class BaseVectorStore(ABC):
 
         Args:
             chunk_ids: List of ``chunk_id`` UUID strings to delete.
+        """
+
+    @abstractmethod
+    def delete_by_source(self, source_path: str) -> None:
+        """Remove all chunks belonging to a source document.
+
+        Args:
+            source_path: File path or filename of the source document.
+                Implementations should match on the basename only.
         """
 
 
@@ -366,3 +380,36 @@ class QdrantVectorStore(BaseVectorStore):
             )
         except Exception as exc:
             raise VectorDatabaseError(f"Delete failed: {exc}") from exc
+
+    def delete_by_source(self, source_path: str) -> None:
+        """Remove all chunks belonging to a source document via payload filter.
+
+        Normalises *source_path* to its basename before matching so that both
+        ``"/path/to/report.pdf"`` and ``"report.pdf"`` target the same chunks
+        (chunks store only the filename in ``doc_id``).
+
+        Args:
+            source_path: File path or filename of the source document.
+
+        Raises:
+            VectorDatabaseError: If the Qdrant delete operation fails.
+        """
+        doc_id = Path(source_path).name
+        try:
+            self._client.delete(
+                collection_name=self._collection,
+                points_selector=FilterSelector(
+                    filter=Filter(
+                        must=[
+                            FieldCondition(
+                                key="doc_id",
+                                match=MatchValue(value=doc_id),
+                            )
+                        ]
+                    )
+                ),
+            )
+        except Exception as exc:
+            raise VectorDatabaseError(
+                f"delete_by_source failed for '{source_path}': {exc}"
+            ) from exc

@@ -42,7 +42,7 @@ class TestBaseVectorStore:
             Incomplete()  # type: ignore[abstract]
 
     def test_concrete_subclass_with_all_methods_instantiates(self) -> None:
-        """A subclass implementing all four abstract methods can be instantiated."""
+        """A subclass implementing all abstract methods can be instantiated."""
         from advanced_rag.core.schemas import Chunk
         from advanced_rag.retrieval.vector_store import BaseVectorStore, SearchResult
 
@@ -61,6 +61,9 @@ class TestBaseVectorStore:
                 return []
 
             def delete(self, chunk_ids: list[str]) -> None:
+                pass
+
+            def delete_by_source(self, source_path: str) -> None:
                 pass
 
         store = Complete()
@@ -287,7 +290,9 @@ class TestQdrantVectorStore:
                 "token_count": 10,
                 "content": "retrieved text",
             }
-            mock_client.search.return_value = [scored_point]
+            mock_response = Mock()
+            mock_response.points = [scored_point]
+            mock_client.query_points.return_value = mock_response
 
             from advanced_rag.retrieval.vector_store import (
                 QdrantVectorStore,
@@ -306,14 +311,16 @@ class TestQdrantVectorStore:
         """search() forwards the limit parameter to the Qdrant client."""
         with patch("advanced_rag.retrieval.vector_store.QdrantClient") as mock_cls:
             mock_client = self._make_store_with_mock(mock_cls, collection_exists=True)
-            mock_client.search.return_value = []
+            mock_response = Mock()
+            mock_response.points = []
+            mock_client.query_points.return_value = mock_response
 
             from advanced_rag.retrieval.vector_store import QdrantVectorStore
 
             store = QdrantVectorStore(config=self._make_config())
             store.search(query_vector=[0.1], limit=7)
 
-        call_kwargs = mock_client.search.call_args
+        call_kwargs = mock_client.query_points.call_args
         limit_arg = call_kwargs.kwargs.get("limit")
         assert limit_arg == 7
 
@@ -321,7 +328,7 @@ class TestQdrantVectorStore:
         """A Qdrant error during search raises VectorDatabaseError."""
         with patch("advanced_rag.retrieval.vector_store.QdrantClient") as mock_cls:
             mock_client = self._make_store_with_mock(mock_cls, collection_exists=True)
-            mock_client.search.side_effect = RuntimeError("index error")
+            mock_client.query_points.side_effect = RuntimeError("index error")
 
             from advanced_rag.retrieval.vector_store import (
                 QdrantVectorStore,
@@ -336,7 +343,9 @@ class TestQdrantVectorStore:
         """search() returns [] when Qdrant returns no matches."""
         with patch("advanced_rag.retrieval.vector_store.QdrantClient") as mock_cls:
             mock_client = self._make_store_with_mock(mock_cls, collection_exists=True)
-            mock_client.search.return_value = []
+            mock_response = Mock()
+            mock_response.points = []
+            mock_client.query_points.return_value = mock_response
 
             from advanced_rag.retrieval.vector_store import QdrantVectorStore
 
@@ -389,28 +398,32 @@ class TestQdrantVectorStore:
     # ── sparse_search ────────────────────────────────────────────────────────
 
     def test_sparse_search_calls_qdrant_client(self) -> None:
-        """sparse_search() calls the Qdrant client's search method once."""
+        """sparse_search() calls the Qdrant client's query_points method once."""
         with patch("advanced_rag.retrieval.vector_store.QdrantClient") as mock_cls:
             mock_client = self._make_store_with_mock(mock_cls, collection_exists=True)
-            mock_client.search.return_value = []
+            mock_response = Mock()
+            mock_response.points = []
+            mock_client.query_points.return_value = mock_response
             from advanced_rag.retrieval.vector_store import QdrantVectorStore
 
             store = QdrantVectorStore(config=self._make_config())
             store.sparse_search("my query", limit=5)
 
-        mock_client.search.assert_called_once()
+        mock_client.query_points.assert_called_once()
 
     def test_sparse_search_passes_limit_to_qdrant(self) -> None:
         """sparse_search() forwards the limit parameter to the Qdrant client."""
         with patch("advanced_rag.retrieval.vector_store.QdrantClient") as mock_cls:
             mock_client = self._make_store_with_mock(mock_cls, collection_exists=True)
-            mock_client.search.return_value = []
+            mock_response = Mock()
+            mock_response.points = []
+            mock_client.query_points.return_value = mock_response
             from advanced_rag.retrieval.vector_store import QdrantVectorStore
 
             store = QdrantVectorStore(config=self._make_config())
             store.sparse_search("q", limit=13)
 
-        call_kwargs = mock_client.search.call_args
+        call_kwargs = mock_client.query_points.call_args
         assert call_kwargs.kwargs.get("limit") == 13
 
     def test_sparse_search_returns_list_of_search_results(self) -> None:
@@ -427,7 +440,9 @@ class TestQdrantVectorStore:
                 "token_count": 8,
                 "content": "sparse result text",
             }
-            mock_client.search.return_value = [scored_point]
+            mock_response = Mock()
+            mock_response.points = [scored_point]
+            mock_client.query_points.return_value = mock_response
             from advanced_rag.retrieval.vector_store import (
                 QdrantVectorStore,
                 SearchResult,
@@ -445,7 +460,7 @@ class TestQdrantVectorStore:
         """A Qdrant error during sparse_search raises VectorDatabaseError."""
         with patch("advanced_rag.retrieval.vector_store.QdrantClient") as mock_cls:
             mock_client = self._make_store_with_mock(mock_cls, collection_exists=True)
-            mock_client.search.side_effect = RuntimeError("index error")
+            mock_client.query_points.side_effect = RuntimeError("index error")
             from advanced_rag.retrieval.vector_store import (
                 QdrantVectorStore,
                 VectorDatabaseError,
@@ -505,3 +520,50 @@ class TestQdrantVectorStore:
         from advanced_rag.retrieval.vector_store import VectorDatabaseError
 
         assert issubclass(VectorDatabaseError, Exception)
+
+    # ── delete_by_source ──────────────────────────────────────────────────────
+
+    def test_delete_by_source_calls_qdrant_delete_with_filter(self) -> None:
+        """delete_by_source() calls client.delete with a FilterSelector, not PointIdsList."""
+        with patch("advanced_rag.retrieval.vector_store.QdrantClient") as mock_cls:
+            mock_client = self._make_store_with_mock(mock_cls, collection_exists=True)
+            from advanced_rag.retrieval.vector_store import QdrantVectorStore
+            from qdrant_client.models import FilterSelector
+
+            store = QdrantVectorStore(config=self._make_config())
+            store.delete_by_source("/some/path/to/report.pdf")
+
+        mock_client.delete.assert_called_once()
+        call_kwargs = mock_client.delete.call_args
+        selector = call_kwargs.kwargs.get("points_selector")
+        assert isinstance(selector, FilterSelector)
+
+    def test_delete_by_source_normalises_path_to_basename(self) -> None:
+        """delete_by_source() matches on the filename only, ignoring leading directories."""
+        with patch("advanced_rag.retrieval.vector_store.QdrantClient") as mock_cls:
+            mock_client = self._make_store_with_mock(mock_cls, collection_exists=True)
+            from advanced_rag.retrieval.vector_store import QdrantVectorStore
+            from qdrant_client.models import FilterSelector
+
+            store = QdrantVectorStore(config=self._make_config())
+            store.delete_by_source("/deep/nested/folder/my_doc.pdf")
+
+        call_kwargs = mock_client.delete.call_args
+        selector: FilterSelector = call_kwargs.kwargs["points_selector"]
+        condition = selector.filter.must[0]
+        assert condition.key == "doc_id"
+        assert condition.match.value == "my_doc.pdf"
+
+    def test_delete_by_source_qdrant_error_raises_vector_database_error(self) -> None:
+        """A Qdrant error during delete_by_source raises VectorDatabaseError."""
+        with patch("advanced_rag.retrieval.vector_store.QdrantClient") as mock_cls:
+            mock_client = self._make_store_with_mock(mock_cls, collection_exists=True)
+            mock_client.delete.side_effect = RuntimeError("filter delete error")
+            from advanced_rag.retrieval.vector_store import (
+                QdrantVectorStore,
+                VectorDatabaseError,
+            )
+
+            store = QdrantVectorStore(config=self._make_config())
+            with pytest.raises(VectorDatabaseError):
+                store.delete_by_source("doc.pdf")

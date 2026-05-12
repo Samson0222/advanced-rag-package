@@ -12,6 +12,7 @@ from typing import Literal
 # pdfminer.six emits a verbose WARNING per malformed font descriptor; suppress it
 logging.getLogger("pdfminer").setLevel(logging.ERROR)
 
+from litellm import Router  # noqa: E402
 from rich.console import Console  # noqa: E402
 from rich.markdown import Markdown  # noqa: E402
 from rich.panel import Panel  # noqa: E402
@@ -30,6 +31,35 @@ from advanced_rag.retrieval.vector_store import QdrantVectorStore  # noqa: E402
 console = Console()
 
 SearchMode = Literal["simple", "advanced", "custom"]
+
+
+def _build_llm_router(config: RagConfig) -> Router | None:
+    """Build a shared LiteLLM Router for LLM completion calls.
+
+    Returns ``None`` when ``GEMINI_API_KEYS`` is empty so all call sites fall
+    back gracefully to direct ``litellm.completion()`` using the environment key.
+
+    Args:
+        config: Application configuration providing ``LLM_PROVIDER`` and
+            ``GEMINI_API_KEYS``.
+
+    Returns:
+        A :class:`~litellm.Router` with one deployment per key, or ``None``.
+    """
+    keys = [k.strip() for k in config.GEMINI_API_KEYS.split(",") if k.strip()]
+    if not keys:
+        return None
+    return Router(
+        model_list=[
+            {
+                "model_name": config.LLM_PROVIDER,
+                "litellm_params": {"model": config.LLM_PROVIDER, "api_key": key},
+            }
+            for key in keys
+        ],
+        routing_strategy="simple-shuffle",
+        cooldown_time=60,
+    )
 
 _NODE_LABELS: dict[str, str] = {
     "retrieve_node": "[cyan]Retrieving from vector store[/cyan]",
@@ -53,12 +83,15 @@ def _ingest(
     chunker: MarkdownChunker,
     embedder: LiteLLMEmbedder,
     store: QdrantVectorStore,
+    skip_guard: bool = False,
 ) -> None:
     """Parse, chunk, embed, and upsert one or more documents into the vector store.
 
-    The collection guard prompt is shown once before processing begins.
-    Each file is then ingested sequentially; a parse failure skips that file
-    and continues with the rest.
+    The collection guard prompt is shown once before processing begins unless
+    *skip_guard* is ``True`` (used by the ``/update`` command which already
+    deleted the old chunks before calling this function).
+    Each file is ingested sequentially; a parse failure skips that file and
+    continues with the rest.
 
     Args:
         file_paths: List of path strings from the user's /ingest command.
@@ -66,10 +99,11 @@ def _ingest(
         chunker: MarkdownChunker instance for splitting documents.
         embedder: LiteLLMEmbedder for creating dense vectors.
         store: QdrantVectorStore to persist the chunk vectors.
+        skip_guard: When ``True``, bypass the append/replace/cancel prompt.
     """
     # ── Guard: warn if collection already has data (shown once for the batch) ─
     info = store.get_collection_info()
-    if info.total_chunks > 0:
+    if not skip_guard and info.total_chunks > 0:
         n_docs = len(info.doc_counts)
         console.print(
             f"\n[yellow]Collection '[bold]{store._collection}[/bold]' already "
@@ -207,6 +241,8 @@ async def main() -> None:
         Panel(
             "[bold cyan]Advanced RAG — Interactive CLI[/bold cyan]\n\n"
             "[dim]  [bold]/ingest <file> [file2 ...][/bold]  — parse, embed, and store one or more documents\n"
+            "  [bold]/update <file>[/bold]               — re-embed a changed file (delete old chunks then ingest)\n"
+            "  [bold]/delete <file>[/bold]               — remove all chunks for a file from the knowledge base\n"
             "  [bold]/quit[/bold] or [bold]/exit[/bold]              — end the session\n"
             "  Any other input is treated as a question to the RAG agent[/dim]",
             border_style="cyan",
@@ -256,12 +292,13 @@ async def main() -> None:
 
     console.print("[green]✓[/green] Qdrant connected")
 
-    searcher = RagSearcher(store, embedder, reranker, config)
+    llm_router = _build_llm_router(config)
+    searcher = RagSearcher(store, embedder, reranker, config, llm_router=llm_router)
 
     with console.status(
         "[bold blue]Compiling LangGraph CRAG...[/bold blue]", spinner="dots"
     ):
-        graph = build_rag_graph(searcher=searcher, config=config)
+        graph = build_rag_graph(searcher=searcher, config=config, llm_router=llm_router)
 
     console.print("[green]✓[/green] Graph compiled\n")
 
@@ -291,7 +328,9 @@ async def main() -> None:
             break
 
         parts = raw.split(maxsplit=1)
-        if parts[0].lower() == "/ingest":
+        cmd = parts[0].lower()
+
+        if cmd == "/ingest":
             raw_args = parts[1].strip() if len(parts) > 1 else ""
             if not raw_args:
                 console.print("[bold red]Usage:[/bold red] /ingest <file> [file2 ...]")
@@ -303,6 +342,53 @@ async def main() -> None:
                     file_paths = []
                 if file_paths:
                     _ingest(file_paths, parser, chunker, embedder, store)
+
+        elif cmd == "/update":
+            raw_arg = parts[1].strip() if len(parts) > 1 else ""
+            if not raw_arg:
+                console.print("[bold red]Usage:[/bold red] /update <file>")
+            else:
+                try:
+                    parsed = shlex.split(raw_arg)
+                except ValueError as exc:
+                    console.print(f"[bold red]Invalid path syntax:[/bold red] {exc}")
+                    parsed = []
+                if parsed:
+                    file_path_str = parsed[0]
+                    doc_name = Path(file_path_str).name
+                    with console.status(
+                        f"[bold blue]Removing old chunks for '{doc_name}'...[/bold blue]",
+                        spinner="dots",
+                    ):
+                        store.delete_by_source(file_path_str)
+                    console.print(
+                        f"[green]✓[/green] Old chunks for [bold]{doc_name}[/bold] removed"
+                    )
+                    _ingest([file_path_str], parser, chunker, embedder, store, skip_guard=True)
+
+        elif cmd == "/delete":
+            raw_arg = parts[1].strip() if len(parts) > 1 else ""
+            if not raw_arg:
+                console.print("[bold red]Usage:[/bold red] /delete <file>")
+            else:
+                try:
+                    parsed = shlex.split(raw_arg)
+                except ValueError as exc:
+                    console.print(f"[bold red]Invalid path syntax:[/bold red] {exc}")
+                    parsed = []
+                if parsed:
+                    file_path_str = parsed[0]
+                    doc_name = Path(file_path_str).name
+                    with console.status(
+                        f"[bold blue]Deleting chunks for '{doc_name}'...[/bold blue]",
+                        spinner="dots",
+                    ):
+                        store.delete_by_source(file_path_str)
+                    console.print(
+                        f"[green]✓[/green] All chunks for [bold]{doc_name}[/bold] deleted "
+                        f"from [italic]{store._collection}[/italic]"
+                    )
+
         else:
             try:
                 await _query(raw, graph, thread_config)
