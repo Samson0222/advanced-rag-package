@@ -7,6 +7,7 @@ import logging
 from typing import Literal
 
 import litellm
+from litellm import Router
 
 from advanced_rag.config import RagConfig
 from advanced_rag.ingestion.embedder import LiteLLMEmbedder
@@ -20,6 +21,7 @@ def expand_query_mqe(
     query: str,
     config: RagConfig,
     n_variants: int = 3,
+    router: Router | None = None,
 ) -> list[str]:
     """Generate multiple query variations via an LLM (Multi-Query Expansion).
 
@@ -31,6 +33,10 @@ def expand_query_mqe(
         query: The original user query.
         config: Application config providing the LLM model string.
         n_variants: Number of alternative phrasings to generate.
+        router: Optional LiteLLM Router for multi-key load balancing.  When
+            provided, ``router.completion()`` is used instead of the module-level
+            ``litellm.completion()`` so that rate-limited keys are automatically
+            rotated.
 
     Returns:
         A list of up to *n_variants* non-empty query strings.  On LLM failure
@@ -41,8 +47,9 @@ def expand_query_mqe(
         f"Return ONLY the queries, one per line, with no numbering or extra text.\n\n"
         f"Question: {query}"
     )
+    complete = router.completion if router is not None else litellm.completion
     try:
-        response = litellm.completion(
+        response = complete(
             model=config.LLM_PROVIDER,
             messages=[{"role": "user", "content": prompt}],
         )
@@ -60,7 +67,11 @@ def expand_query_mqe(
         return [query]
 
 
-def expand_query_hyde(query: str, config: RagConfig) -> str:
+def expand_query_hyde(
+    query: str,
+    config: RagConfig,
+    router: Router | None = None,
+) -> str:
     """Generate a hypothetical document passage via an LLM (HyDE).
 
     HyDE instructs an LLM to draft a concise answer as if the ideal document
@@ -70,6 +81,10 @@ def expand_query_hyde(query: str, config: RagConfig) -> str:
     Args:
         query: The original user query.
         config: Application config providing the LLM model string.
+        router: Optional LiteLLM Router for multi-key load balancing.  When
+            provided, ``router.completion()`` is used instead of the module-level
+            ``litellm.completion()`` so that rate-limited keys are automatically
+            rotated.
 
     Returns:
         A hypothetical passage string, or *query* itself on failure / empty response.
@@ -79,8 +94,9 @@ def expand_query_hyde(query: str, config: RagConfig) -> str:
         f"Be factual and specific.  Do not mention that this is hypothetical.\n\n"
         f"Question: {query}"
     )
+    complete = router.completion if router is not None else litellm.completion
     try:
-        response = litellm.completion(
+        response = complete(
             model=config.LLM_PROVIDER,
             messages=[{"role": "user", "content": prompt}],
         )
@@ -118,6 +134,8 @@ class RagSearcher:
         _embedder: Embedder used to vectorise query or HyDE strings.
         _reranker: Cross-encoder reranker for the L3 pass (advanced mode only).
         _config: Application configuration.
+        _llm_router: Shared LiteLLM Router for LLM calls, or ``None`` when
+            falling back to direct ``litellm.completion()`` calls.
 
     Example:
         >>> searcher = RagSearcher(store, embedder, reranker, config)
@@ -131,6 +149,7 @@ class RagSearcher:
         embedder: LiteLLMEmbedder,
         reranker: CrossEncoderReranker,
         config: RagConfig,
+        llm_router: Router | None = None,
     ) -> None:
         """Initialise the searcher with its dependency components.
 
@@ -143,11 +162,15 @@ class RagSearcher:
                 the L3 reranking pass (used in advanced mode only).
             config: :class:`~advanced_rag.config.RagConfig` controlling retrieval limits
                 and LLM provider.
+            llm_router: Optional shared :class:`~litellm.Router` for LLM completion
+                calls.  When provided, HyDE and MQE expansions route through the
+                Router so that rate-limited keys are automatically rotated.
         """
         self._vector_store = vector_store
         self._embedder = embedder
         self._reranker = reranker
         self._config = config
+        self._llm_router = llm_router
 
     async def search(
         self,
@@ -193,7 +216,9 @@ class RagSearcher:
 
         # advanced mode -------------------------------------------------------
         # MQE — generate query variants to broaden recall surface
-        queries = await asyncio.to_thread(expand_query_mqe, query, self._config)
+        queries = await asyncio.to_thread(
+            expand_query_mqe, query, self._config, router=self._llm_router
+        )
 
         # L1 — HyDE + dense + sparse for every variant, all concurrently
         per_query = await asyncio.gather(
@@ -239,7 +264,9 @@ class RagSearcher:
         use_sparse = force_sparse if force_sparse is not None else self._config.USE_SPARSE
 
         if use_hyde:
-            hyde_doc = await asyncio.to_thread(expand_query_hyde, query, self._config)
+            hyde_doc = await asyncio.to_thread(
+                expand_query_hyde, query, self._config, router=self._llm_router
+            )
             query_embedding = self._embedder.embed([hyde_doc])[0]
         else:
             query_embedding = self._embedder.embed([query])[0]
@@ -280,7 +307,9 @@ class RagSearcher:
         """
         # Stage 1: query expansion — MQE generates N variants; otherwise use original
         if self._config.USE_MQE:
-            queries = await asyncio.to_thread(expand_query_mqe, query, self._config)
+            queries = await asyncio.to_thread(
+                expand_query_mqe, query, self._config, router=self._llm_router
+            )
         else:
             queries = [query]
 

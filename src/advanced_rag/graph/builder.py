@@ -8,6 +8,8 @@ from langgraph.graph import END, START, StateGraph
 from advanced_rag.config import RagConfig
 from advanced_rag.core.state import AgentState
 from advanced_rag.graph.edges import make_route_after_grading, make_route_after_retrieve
+from litellm import Router
+
 from advanced_rag.graph.nodes import (
     make_generate_node,
     make_grade_documents_node,
@@ -22,6 +24,7 @@ def build_rag_graph(
     searcher: RagSearcher,
     config: RagConfig,
     web_provider: WebSearchProvider | None = None,
+    llm_router: Router | None = None,
 ):
     """Compile the CRAG LangGraph application with MemorySaver checkpointing.
 
@@ -63,6 +66,11 @@ def build_rag_graph(
             ``"none"``).  Pass any custom subclass of
             :class:`~advanced_rag.tools.web_search.WebSearchProvider` here to
             bypass the built-in registry entirely.
+        llm_router: Optional shared :class:`~litellm.Router` for LLM completion
+            calls inside the graph nodes.  When provided, grading and generation
+            calls route through the Router for automatic key rotation on rate
+            limits.  Pass ``None`` to fall back to direct ``litellm.completion()``
+            calls reading the key from the environment.
 
     Returns:
         A compiled :class:`langgraph.graph.state.CompiledStateGraph` with a
@@ -73,9 +81,9 @@ def build_rag_graph(
         web_provider = get_web_search_provider(config)
 
     retrieve = make_retrieve_node(searcher)
-    grade = make_grade_documents_node(config)
+    grade = make_grade_documents_node(config, llm_router=llm_router)
     web_search = make_web_search_node(web_provider)
-    generate = make_generate_node(config)
+    generate = make_generate_node(config, llm_router=llm_router)
 
     workflow: StateGraph = StateGraph(AgentState)
 

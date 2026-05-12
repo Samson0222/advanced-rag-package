@@ -1,5 +1,6 @@
 """Configuration management for the advanced RAG package."""
 
+import os
 from typing import Literal
 
 from pydantic import model_validator
@@ -41,6 +42,7 @@ class RagConfig(BaseSettings):
     # Model routing
     LLM_PROVIDER: str = "openai"
     EMBEDDING_PROVIDER: str = "openai"
+    GEMINI_API_KEYS: str = ""  # comma-separated Gemini API keys for load-balanced key rotation
 
     # Vector database
     QDRANT_PATH: str = ":memory:"
@@ -76,4 +78,19 @@ class RagConfig(BaseSettings):
             raise RagConfigurationError(
                 "TAVILY_API_KEY must be set when WEB_SEARCH_PROVIDER is 'tavily'."
             )
+        return self
+
+    @model_validator(mode="after")
+    def _expose_primary_gemini_key(self) -> "RagConfig":
+        """Set GEMINI_API_KEY in the environment from the first entry in GEMINI_API_KEYS.
+
+        All LiteLLM calls (completion and embedding) read GEMINI_API_KEY from the
+        environment by default.  When only GEMINI_API_KEYS (plural) is provided,
+        this validator ensures the primary key is visible to LiteLLM without
+        requiring every call site to pass api_key explicitly.
+        """
+        if self.GEMINI_API_KEYS and not os.environ.get("GEMINI_API_KEY"):
+            keys = [k.strip() for k in self.GEMINI_API_KEYS.split(",") if k.strip()]
+            if keys:
+                os.environ["GEMINI_API_KEY"] = keys[0]
         return self

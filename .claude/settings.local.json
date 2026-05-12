@@ -1,7 +1,21 @@
 {
   "permissions": {
     "allow": [
-      "Bash(find /c/Coding/agent-project/advanced-rag-package/src -type f -name \"*.py\" -exec wc -l {} +)"
+      "Bash(find /c/Coding/agent-project/advanced-rag-package/src -type f -name \"*.py\" -exec wc -l {} +)",
+      "Bash(git add *)",
+      "Bash(git commit -m ' *)"
+    ]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NonInteractive -c \"[System.Media.SystemSounds]::Exclamation.Play(); Start-Sleep -Milliseconds 800\""
+          }
+        ]
+      }
     ]
   }
 }

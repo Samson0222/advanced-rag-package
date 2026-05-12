@@ -8,6 +8,7 @@ from typing import Callable
 import litellm
 from langchain_core.documents import Document
 from langchain_core.runnables import RunnableConfig
+from litellm import Router
 
 from advanced_rag.config import RagConfig
 from advanced_rag.core.prompts import RAG_SYSTEM_PROMPT
@@ -61,6 +62,7 @@ def make_retrieve_node(
 
 def make_grade_documents_node(
     config: RagConfig,
+    llm_router: Router | None = None,
 ) -> Callable[[AgentState], dict]:
     """Create a grade_documents node bound to *config*.
 
@@ -73,11 +75,15 @@ def make_grade_documents_node(
 
     Args:
         config: Application config providing the LLM model string.
+        llm_router: Optional shared :class:`~litellm.Router` for multi-key load
+            balancing.  When provided, grading calls route through the Router so
+            that rate-limited keys are automatically rotated.
 
     Returns:
         A node callable: ``(AgentState) -> dict`` with ``documents``,
         ``web_fallback``, and ``retries`` keys.
     """
+    complete = llm_router.completion if llm_router is not None else litellm.completion
 
     def grade_documents_node(state: AgentState) -> dict:
         question = state["question"]
@@ -97,7 +103,7 @@ def make_grade_documents_node(
                 question=question,
                 content=doc.page_content,
             )
-            response = litellm.completion(
+            response = complete(
                 model=config.LLM_PROVIDER,
                 messages=[{"role": "user", "content": prompt}],
             )
@@ -142,6 +148,7 @@ def make_web_search_node(
 
 def make_generate_node(
     config: RagConfig,
+    llm_router: Router | None = None,
 ) -> Callable[[AgentState], dict]:
     """Create a generate node bound to *config*.
 
@@ -151,10 +158,14 @@ def make_generate_node(
 
     Args:
         config: Application config providing the LLM model string.
+        llm_router: Optional shared :class:`~litellm.Router` for multi-key load
+            balancing.  When provided, generation calls route through the Router
+            so that rate-limited keys are automatically rotated.
 
     Returns:
         A node callable: ``(AgentState) -> dict`` with the ``generation`` key.
     """
+    complete = llm_router.completion if llm_router is not None else litellm.completion
 
     def generate_node(state: AgentState) -> dict:
         question = state["question"]
@@ -173,7 +184,7 @@ def make_generate_node(
             context_string=context_string,
             user_query=question,
         )
-        response = litellm.completion(
+        response = complete(
             model=config.LLM_PROVIDER,
             messages=[{"role": "user", "content": prompt}],
         )
