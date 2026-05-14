@@ -6,11 +6,15 @@ import asyncio
 import logging
 import shlex
 import uuid
+import warnings
 from pathlib import Path
 from typing import Literal
 
 # pdfminer.six emits a verbose WARNING per malformed font descriptor; suppress it
 logging.getLogger("pdfminer").setLevel(logging.ERROR)
+
+# LangGraph's JsonPlusSerializer warns about a future default change for allowed_objects; suppress until LangGraph stabilises the API
+warnings.filterwarnings("ignore", category=DeprecationWarning, module="langgraph")
 
 from litellm import Router  # noqa: E402
 from rich.console import Console  # noqa: E402
@@ -399,4 +403,7 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
