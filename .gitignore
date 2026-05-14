@@ -222,6 +222,10 @@ __marimo__/
 # Claude Code
 .claude_code/
 CLAUDE.md
+AGENTS.md
+
+# Codex
+.codex/
 
 # Qdrant
 qdrant_data/
